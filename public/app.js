@@ -1886,9 +1886,12 @@ async function pageSettings() {
     </div>
 
     <div class="section-title">Внешний вид</div>
-    <div class="card" style="padding-top:4px;padding-bottom:4px">
-      <div class="switch-row"><div><b>Тёмная тема</b><small>Также переключается кнопкой 🌙 / ☀️ вверху справа</small></div>
-        <label class="switch"><input type="checkbox" data-theme-switch ${isDark() ? 'checked' : ''}><span></span></label></div>
+    <div class="card">
+      <div class="theme-pick">${THEMES.map(
+        (t) => `<button type="button" class="theme-opt ${currentTheme() === t.id ? 'on' : ''}" data-theme-pick="${t.id}">
+          <span class="theme-dots">${t.dots.map((c) => `<i style="background:${c}"></i>`).join('')}</span>${t.name}</button>`,
+      ).join('')}</div>
+      <p class="small muted" style="margin:10px 0 0">Кнопка 🌙 / ☀️ вверху справа переключает между светлой и выбранной тёмной.</p>
     </div>
 
     <div class="section-title">Оплаты</div>
@@ -1977,7 +1980,7 @@ async function pageSettings() {
       if (!(err instanceof AuthError)) toast(err.message);
     }
   };
-  $$('[data-theme-switch]').forEach((inp) => (inp.onchange = () => applyTheme(inp.checked)));
+  $$('[data-theme-pick]').forEach((b) => (b.onclick = () => applyTheme(b.dataset.themePick)));
   $$('[data-setting]').forEach(
     (inp) =>
       (inp.onchange = async () => {
@@ -2032,21 +2035,40 @@ function paint(root = document) {
 }
 new MutationObserver(() => paint()).observe(document.body, { childList: true, subtree: true });
 
-// ───────── Тема: светлая / тёмная ─────────
+// ───────── Тема: светлая (мята) или одна из трёх спокойных тёмных ─────────
+const THEMES = [
+  { id: 'light', name: 'Светлая', bg: '#eefaf6', dots: ['#eefaf6', '#0fa89a', '#e8b400'] },
+  { id: 'dusk', name: 'Сумерки', bg: '#171b24', dots: ['#171b24', '#7fbfb0', '#8fb3e0'] },
+  { id: 'warm', name: 'Тёплая ночь', bg: '#1c1917', dots: ['#1c1917', '#d4b08c', '#a9c79a'] },
+  { id: 'lavender', name: 'Лавандовый вечер', bg: '#1a1922', dots: ['#1a1922', '#a99bd9', '#d29fd0'] },
+];
 const isDark = () => document.documentElement.dataset.theme === 'dark';
-function applyTheme(dark) {
-  if (dark) document.documentElement.dataset.theme = 'dark';
-  else delete document.documentElement.dataset.theme;
+const currentTheme = () => (isDark() ? document.documentElement.dataset.dark || 'dusk' : 'light');
+const store = (k, v) => {
   try {
-    localStorage.setItem('theme', dark ? 'dark' : 'light');
+    if (v === undefined) return localStorage.getItem(k);
+    localStorage.setItem(k, v);
   } catch {}
-  document.querySelector('meta[name=theme-color]')?.setAttribute('content', dark ? '#0c1a18' : '#eefaf6');
+};
+function applyTheme(id) {
+  const t = THEMES.find((x) => x.id === id) ?? THEMES[0];
+  const root = document.documentElement;
+  if (t.id === 'light') {
+    delete root.dataset.theme;
+    delete root.dataset.dark;
+  } else {
+    root.dataset.theme = 'dark';
+    root.dataset.dark = t.id;
+    store('darkTheme', t.id); // какую тёмную включать кнопкой 🌙
+  }
+  store('theme', t.id);
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', t.bg);
   const b = $('#theme-toggle');
-  if (b) b.textContent = dark ? '☀️' : '🌙';
-  $$('[data-theme-switch]').forEach((s) => (s.checked = dark));
+  if (b) b.textContent = t.id === 'light' ? '🌙' : '☀️';
+  $$('[data-theme-pick]').forEach((x) => x.classList.toggle('on', x.dataset.themePick === t.id));
 }
-$('#theme-toggle').onclick = () => applyTheme(!isDark());
-applyTheme(isDark());
+$('#theme-toggle').onclick = () => applyTheme(isDark() ? 'light' : store('darkTheme') || 'dusk');
+applyTheme(currentTheme());
 
 // ───────── Старт ─────────
 $$('[data-icon]').forEach((el) => (el.outerHTML = icon(el.dataset.icon)));

@@ -8,7 +8,14 @@
   <meta name="theme-color" content="#eefaf6">
   <meta name="color-scheme" content="light dark">
   <script>
-    try { if (localStorage.getItem('theme') === 'dark') document.documentElement.dataset.theme = 'dark'; } catch (e) {}
+    try {
+      var t = localStorage.getItem('theme');
+      if (t === 'dark') t = 'dusk';
+      if (t === 'dusk' || t === 'warm' || t === 'lavender') {
+        document.documentElement.dataset.theme = 'dark';
+        document.documentElement.dataset.dark = t;
+      }
+    } catch (e) {}
   </script>
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">

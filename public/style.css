@@ -440,16 +440,54 @@ button.pl { font: inherit; color: inherit; background: var(--surface); cursor: p
 .fab { box-shadow: 0 10px 28px color-mix(in srgb, var(--accent) 45%, transparent); }
 .btn:not(.secondary):not(.ghost):not(.danger) { box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 28%, transparent); }
 
-/* ───────── Тёмная тема (включается кнопкой ☀️/🌙) ───────── */
+/* ───────── Тёмные темы (выбор в Настройках, кнопка ☀️/🌙 вверху) ───────── */
+/* Сумерки — по умолчанию */
 :root[data-theme="dark"] {
-  --bg: #0c1a18; --surface: #132624; --surface-2: #1b3230; --text: #e6f6f2; --muted: #8fb3ab; --border: #24403c;
-  --accent: #2dd4bf; --accent-soft: #123d38; --on-accent: #04201c; --green: #4ade80; --green-soft: #12351f;
-  --amber: #fbbf24; --amber-soft: #3a2f12; --red: #fb7185; --red-soft: #3d1a22; --blue: #60a5fa; --blue-soft: #14294a;
-  --gray-soft: #1c2f2c; --shadow: none; --shadow-lg: 0 12px 32px rgba(0, 0, 0, .5);
-  --line: #27443f; --line-strong: #35605a;
-  --d0: #2dd4bf; --d1: #60a5fa; --d2: #a78bfa; --d3: #fb7185; --d4: #fbbf24; --d5: #f472b6; --d6: #4ade80;
+  --bg: #171b24; --surface: #1f2430; --surface-2: #272d3b; --text: #d9dee8; --muted: #8e97a8; --border: #2e3546;
+  --line: #2c3343; --line-strong: #3a4255;
+  --accent: #7fbfb0; --accent-soft: #26363a; --on-accent: #10201d; --green: #8cc9a2; --green-soft: #233328;
+  --amber: #d9b779; --amber-soft: #352f22; --red: #e09a9a; --red-soft: #3a2629; --blue: #8fb3e0; --blue-soft: #22304a;
+  --gray-soft: #262c38; --shadow: none; --shadow-lg: 0 12px 32px rgba(0, 0, 0, .5);
+  --d0: #7fbfb0; --d1: #8fb3e0; --d2: #b3a3dd; --d3: #e09a9a; --d4: #d9b779; --d5: #d79cc1; --d6: #8cc9a2;
   color-scheme: dark;
 }
+/* Тёплая ночь */
+:root[data-theme="dark"][data-dark="warm"] {
+  --bg: #1c1917; --surface: #25211e; --surface-2: #2e2925; --text: #e6ded6; --muted: #a0948a; --border: #3a332d;
+  --line: #38312b; --line-strong: #4a4139;
+  --accent: #d4b08c; --accent-soft: #3a3026; --on-accent: #221a12; --green: #a9c79a; --green-soft: #2b3326;
+  --amber: #e0bd7d; --amber-soft: #3a3122; --red: #e3a093; --red-soft: #3d2824; --blue: #9db6d6; --blue-soft: #262f3d;
+  --gray-soft: #2c2723;
+  --d0: #d4b08c; --d1: #9db6d6; --d2: #c0a6d6; --d3: #e3a093; --d4: #e0bd7d; --d5: #d9a0b9; --d6: #a9c79a;
+}
+/* Лавандовый вечер */
+:root[data-theme="dark"][data-dark="lavender"] {
+  --bg: #1a1922; --surface: #22212d; --surface-2: #2a2937; --text: #e1dfea; --muted: #9894a8; --border: #33313f;
+  --line: #312f3e; --line-strong: #433f54;
+  --accent: #a99bd9; --accent-soft: #2f2b45; --on-accent: #17132a; --green: #94c7a6; --green-soft: #24322b;
+  --amber: #d8b97e; --amber-soft: #363022; --red: #e29aa6; --red-soft: #3b262c; --blue: #97b0e3; --blue-soft: #252c45;
+  --gray-soft: #28273a;
+  --d0: #a99bd9; --d1: #97b0e3; --d2: #d29fd0; --d3: #e29aa6; --d4: #d8b97e; --d5: #8fc6c2; --d6: #94c7a6;
+}
+/* В тёмных темах всё приглушённое: без неонового свечения и кричащего красного */
+:root[data-theme="dark"] .switch input:checked + span { background: var(--accent); }
+:root[data-theme="dark"] .btn.danger { background: var(--red-soft); color: var(--red); }
+:root[data-theme="dark"] .pay-chip.bad { background: var(--red-soft); color: var(--red); }
+:root[data-theme="dark"] .pay-btn { background: var(--green) !important; color: var(--bg) !important; }
+:root[data-theme="dark"] .tabbar a.on svg { filter: none; }
+:root[data-theme="dark"] .fab, :root[data-theme="dark"] .btn { box-shadow: none !important; }
+:root[data-theme="dark"] .nl.done .nl-c { background: var(--amber); color: var(--bg); }
+
+/* Выбор темы в Настройках */
+.theme-pick { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+.theme-opt {
+  display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 14px; cursor: pointer;
+  border: 2px solid var(--line); background: var(--surface); color: var(--text); font: inherit; font-weight: 700; text-align: left;
+}
+.theme-opt.on { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.theme-dots { display: flex; flex: none; }
+.theme-dots i { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--surface); margin-left: -6px; }
+.theme-dots i:first-child { margin-left: 0; }
 .theme-btn { font-size: 20px; line-height: 1; }
 
 @media (max-width: 480px) { .hide-sm { display: none; } }
