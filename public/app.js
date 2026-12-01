@@ -1360,12 +1360,16 @@ const debtDates = (s) => s.debt_dates.map((t) => shortDate(t) + ((s.debt_cancel 
 
 /** Записать ученика в свободный час (одно поле — имя). */
 function openSimpleFree(d, it) {
+  // Свободное окно на несколько часов: можно выбрать, в какой час записать
+  const hours = [];
+  for (let m = toMinutesStr(it.start); m < toMinutesStr(it.end); m += 60) hours.push(fromMinutesStr(m));
   const { el, close } = sheet(
     `${DAY_NAMES[it.day]}, ${it.start}`,
     `<form id="f-sf">
       <label class="field"><span>Кто придёт</span><input class="input big-input" name="name" list="students-dl" required maxlength="80" placeholder="Имя" autocomplete="off" autofocus></label>
       ${studentsDatalist()}
       <label class="field"><span>Цена, ₴</span><input class="input" type="number" name="price" min="0" inputmode="numeric" placeholder="350" required></label>
+      ${hours.length > 1 ? `<label class="field"><span>Во сколько</span><select class="input" name="at">${hours.map((h) => `<option>${h}</option>`).join('')}</select></label>` : ''}
       <button class="btn block big" type="submit">Записать</button>
     </form>`,
   );
@@ -1377,16 +1381,19 @@ function openSimpleFree(d, it) {
   name.addEventListener('change', fillPrice);
   name.addEventListener('input', fillPrice);
   onSubmit($('#f-sf', el), async (f) => {
-    const s = toMinutesStr(it.start), e = s + 60;
+    const at = f.at || it.start;
+    const s = toMinutesStr(at), e = s + 60;
     const winEnd = toMinutesStr(it.end);
     await saveWeekLines(
       d,
       (lines) => {
-        const parts = [formatLine({ kind: 'lesson', start: it.start, end: fromMinutesStr(e), name: f.name.trim(), price: Number(f.price) })];
+        const parts = [];
+        if (s > toMinutesStr(it.start)) parts.push(formatLine({ kind: 'free', start: it.start, end: at })); // часы до — остаются свободными
+        parts.push(formatLine({ kind: 'lesson', start: at, end: fromMinutesStr(e), name: f.name.trim(), price: Number(f.price) }));
         if (e < winEnd) parts.push(formatLine({ kind: 'free', start: fromMinutesStr(e), end: it.end }));
         lines.splice(it.line - 1, 1, ...parts);
       },
-      `${f.name.trim()} — ${it.start} ✓`,
+      `${f.name.trim()} — ${at} ✓`,
     );
     close();
   });

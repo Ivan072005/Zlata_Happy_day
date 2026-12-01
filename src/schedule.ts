@@ -190,7 +190,9 @@ function slotLines(text: string) {
     else
       for (let m = toMinutes(it.start); m < toMinutes(it.end); m += 60) {
         const h = fromMinutes(m);
-        add(`${it.day}|${h}`, it.kind === 'busy' ? `${h} занято` : h);
+        // свободный час = пустой час (его могли просто стереть из текста недели)
+        if (it.kind === 'busy') add(`${it.day}|${h}`, `${h} занято`);
+        else if (!out.has(`${it.day}|${h}`)) out.set(`${it.day}|${h}`, []);
       }
   }
   return out;
@@ -214,14 +216,15 @@ export function mergeWeek(weekText: string, newTpl: string, history: string[]): 
     const untouched = H.some((h) => sig(h.get(k)) === w);
     const lines = untouched ? N.get(k) ?? [] : W.get(k) ?? [];
     if (sig(lines) !== w) changed = true;
-    if (lines.length) out.set(k, lines);
+    out.set(k, lines);
   }
   if (!changed) return null;
   const days: string[] = [];
   for (let d = 0; d < 7; d++) {
     const keys = [...out.keys()].filter((k) => k.startsWith(`${d}|`)).sort();
     if (!keys.length) continue;
-    days.push([DAY_NAMES[d], ...keys.flatMap((k) => out.get(k)!.map((l) => l.replace(/^0(\d):/, '$1:')))].join('\n'));
+    const hour = (k: string) => k.split('|')[1].replace(/^0(\d):/, '$1:');
+    days.push([DAY_NAMES[d], ...keys.flatMap((k) => (out.get(k)!.length ? out.get(k)! : [hour(k)]).map((l) => l.replace(/^0(\d):/, '$1:')))].join('\n'));
   }
   return days.join('\n\n') + '\n';
 }
