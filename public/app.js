@@ -217,8 +217,13 @@ const routes = [
   [/^#\/settings$/, pageSettings, 'settings'],
 ];
 
+let lastHash = null;
 async function render() {
   document.body.classList.remove('logged-out');
+  // Та же страница (отметили оплату, отменили урок…) — остаёмся на том же месте, без прыжка наверх
+  const same = (location.hash || '#/') === lastHash;
+  const keepY = same ? window.scrollY : 0;
+  lastHash = location.hash || '#/';
   $('#appbar').hidden = false;
   $('#tabbar').hidden = false;
   $$('.sheet-backdrop').forEach((el) => el.remove());
@@ -229,7 +234,8 @@ async function render() {
     $$('#tabbar a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
     setFab(null);
     $('#view').onclick = null;
-    loading();
+    if (same) $('#view').style.minHeight = $('#view').offsetHeight + 'px'; // не схлопывать страницу, пока грузится
+    else loading();
     try {
       await page(...m.slice(1));
     } catch (err) {
@@ -237,7 +243,8 @@ async function render() {
         $('#view').innerHTML = `<div class="empty"><div class="emoji">⚠️</div>${esc(err.message)}</div>`;
       }
     }
-    window.scrollTo(0, 0);
+    $('#view').style.minHeight = '';
+    window.scrollTo(0, keepY);
     return;
   }
   location.hash = '#/';
