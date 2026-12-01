@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS payments (
   amount INTEGER NOT NULL,
   lessons INTEGER,                             -- сколько уроков оплачено (кружков)
   lesson_price INTEGER,                        -- цена урока
+  class_key TEXT,                              -- «ученик|время урока», если это оплата за конкретный урок
   note TEXT,
   paid_at INTEGER NOT NULL,
   created_at INTEGER NOT NULL

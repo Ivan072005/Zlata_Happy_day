@@ -3,6 +3,7 @@ import * as db from './db';
 import { lessonStatus, notifyLessonOpen, wordsUsed } from './lessons';
 import { allocate, balance, ensureWeek, getTemplate, getWeek, norm, parse, resetWeek, saveTemplate, saveWeek, type ClassRow } from './schedule';
 import { absorbDebts, migrateMarks, paymentWithFreeSlot, studentPrice, summary, SUMMARY_SQL } from './marks';
+import { classKey, ledger, migrateLedger } from './ledger';
 import { tg } from './telegram';
 import { addWeeks, endOfKyivDay, isWeekKey, slotMs, weekKeyOf, weekRange } from './time';
 import { LEVELS, type Env, type Lesson, type Student } from './types';
@@ -75,6 +76,7 @@ let migrated = false;
 async function migrate(env: Env) {
   if (migrated) return;
   await migrateMarks(env);
+  await migrateLedger(env);
   migrated = true;
 }
 
@@ -155,9 +157,7 @@ route('GET', '/dashboard', async (env) => {
     )
       .bind(t - 7 * DAY)
       .first(),
-    env.DB.prepare(
-      `SELECT * FROM (SELECT s.id, s.name, ${SUMMARY_SQL} FROM students s WHERE s.archived = 0) WHERE debt_count > 0 ORDER BY debt_sum DESC`,
-    ).all<{ id: number; name: string; debt_count: number; debt_sum: number }>(),
+    ledger(env),
     env.DB.prepare(
       `SELECT c.*, s.name AS student_name FROM classes c JOIN students s ON s.id = c.student_id
        WHERE c.starts_at >= ?1 AND c.starts_at < ?2 ORDER BY c.starts_at`,
@@ -169,12 +169,17 @@ route('GET', '/dashboard', async (env) => {
   ]);
   const todayEnd = endOfKyivDay(t);
   const upcomingClasses = today.results.filter((c) => c.ends_at > t);
+  const names = await env.DB.prepare('SELECT id, name FROM students WHERE archived = 0').all<{ id: number; name: string }>();
+  const debtList = names.results
+    .map((n) => ({ id: n.id, name: n.name, ...(debts.students.get(n.id) ?? { debt_count: 0, debt_sum: 0 }) }))
+    .filter((x) => x.debt_count > 0)
+    .sort((a, b) => b.debt_sum - a.debt_sum);
   return json({
     open: withStatus(open.results, t),
     upcoming: withStatus(upcoming.results, t),
     recent_lessons: withStatus(recentLessons.results, t),
     recent_feedback: recent.results,
-    debts: debts.results,
+    debts: debtList,
     classes_next: upcomingClasses.slice(0, 12).map((c) => ({ ...c, today: c.starts_at < todayEnd })),
     week: {
       key: week,
@@ -197,13 +202,19 @@ route('GET', '/students', async (env) => {
        (SELECT ROUND(AVG(score), 1) FROM sessions x WHERE x.student_id = s.id AND x.score IS NOT NULL) AS avg_score,
        (SELECT COUNT(*) FROM lessons l WHERE l.student_id = s.id AND l.opens_at <= ?2 AND l.closes_at > ?2) AS open_lessons,
        (SELECT MIN(opens_at) FROM lessons l WHERE l.student_id = s.id AND l.opens_at > ?2) AS next_lesson_at,
-       ${SUMMARY_SQL},
+
        (SELECT MIN(starts_at) FROM classes c WHERE c.student_id = s.id AND c.status = 'planned' AND c.starts_at > ?2) AS next_class_at
      FROM students s ORDER BY s.archived, s.name COLLATE NOCASE`,
   )
     .bind(t - 7 * DAY, t)
     .all();
-  return json({ students: results });
+  const lg = await ledger(env);
+  return json({
+    students: (results as any[]).map((r) => {
+      const x = lg.students.get(r.id);
+      return { ...r, prepaid: x?.prepaid ?? 0, debt_count: x?.debt_count ?? 0, debt_sum: x?.debt_sum ?? 0 };
+    }),
+  });
 });
 
 route('POST', '/students', async (env, _req, _p, body) => {
@@ -276,12 +287,21 @@ route('GET', '/students/:id', async (env, _req, [id]) => {
     )
       .bind(s.id)
       .all(),
-    summary(env, s.id),
+    ledger(env, { studentIds: [s.id] }),
     studentPrice(env, s.id),
   ]);
+  const lgS = sum.students.get(s.id);
 
   return json({
-    finance: { ...sum, price, classes: classes.results, payments: payments.results },
+    finance: {
+      prepaid: lgS?.prepaid ?? 0,
+      debt_count: lgS?.debt_count ?? 0,
+      debt_sum: lgS?.debt_sum ?? 0,
+      debt_dates: lgS?.debt_dates ?? [],
+      price: lgS?.price || price,
+      classes: classes.results,
+      payments: (payments.results as any[]).filter((p) => !p.class_key),
+    },
     student: { ...s, invite_code: undefined, invite_link: await inviteLink(env, s.invite_code) },
     stats: {
       lessons_done: past.filter((l) => l.status === 'done').length,
@@ -478,13 +498,15 @@ route('GET', '/week', async (env, req) => {
     .bind(week)
     .all<ClassRow & { student_name: string }>();
 
+  const lg = await ledger(env, { studentIds: [...new Set(results.map((c) => c.student_id))] });
   // Строки текста недели + оплата для уроков (сопоставляем по имени и времени)
   const byKey = new Map(results.map((c) => [`${norm(c.student_name)}|${c.starts_at}`, c]));
   const items = wt
     ? parse(wt.text).items.map((it) => {
         if (it.kind !== 'lesson' || !it.name) return it;
         const c = byKey.get(`${norm(it.name)}|${slotMs(week, it.day, it.start)}`);
-        return { ...it, class_id: c?.id ?? null, student_id: c?.student_id ?? null };
+        const st = c ? lg.status.get(classKey(c.student_id, c.starts_at)) : null;
+        return { ...it, class_id: c?.id ?? null, student_id: c?.student_id ?? null, starts_at: c?.starts_at ?? null, pay: st?.pay ?? null };
       })
     : [];
   const planned = results.filter((c) => c.status === 'planned');
@@ -522,48 +544,55 @@ route('POST', '/week/reset', async (env, _req, _p, body) => {
 
 // ───────── Оплаты ─────────
 
-/**
- * Доска оплат «как в заметках»: по каждому ученику — оплаты с кружками (N уроков),
- * закрашенные кружки с датами (отметки Златы) и уроки без оплаты (долг).
- */
+/** Оплаты: кто сколько не оплатил (с датами) и у кого уроки наперёд. */
 route('GET', '/payments-board', async (env) => {
-  const t = Date.now();
-  const [studs, pays, marks, classes] = await Promise.all([
+  const [studs, pays, lg] = await Promise.all([
     env.DB.prepare('SELECT id, name FROM students WHERE archived = 0 ORDER BY name COLLATE NOCASE').all<{ id: number; name: string }>(),
-    env.DB.prepare('SELECT id, student_id, amount, lessons, lesson_price, note, paid_at FROM payments ORDER BY paid_at, id').all<{
-      id: number; student_id: number; amount: number; lessons: number | null; lesson_price: number | null; note: string | null; paid_at: number;
+    env.DB.prepare('SELECT id, student_id, amount, lessons, note, paid_at FROM payments WHERE class_key IS NULL ORDER BY paid_at DESC, id DESC').all<{
+      id: number; student_id: number; amount: number; lessons: number | null; note: string | null; paid_at: number;
     }>(),
-    env.DB.prepare('SELECT id, student_id, payment_id, date, price FROM lesson_marks ORDER BY date, id').all<{
-      id: number; student_id: number; payment_id: number | null; date: string; price: number;
-    }>(),
-    // Уроки из расписания ±3 недели — подсказки дат при отметке кружка
-    env.DB.prepare("SELECT student_id, starts_at, price FROM classes WHERE status = 'planned' AND starts_at BETWEEN ? AND ? ORDER BY starts_at")
-      .bind(t - 21 * DAY, t + 21 * DAY)
-      .all<{ student_id: number; starts_at: number; price: number }>(),
+    ledger(env),
   ]);
-  const out = [];
-  for (const st of studs.results) {
-    const myPays = pays.results.filter((p) => p.student_id === st.id);
-    const myMarks = marks.results.filter((m) => m.student_id === st.id);
-    const myClasses = classes.results.filter((c) => c.student_id === st.id);
-    if (!myPays.length && !myMarks.length && !myClasses.length) continue;
-    const payments = myPays.map((p) => ({ ...p, lessons: p.lessons ?? 0, marks: myMarks.filter((m) => m.payment_id === p.id) }));
-    const debts = myMarks.filter((m) => m.payment_id === null || !myPays.some((p) => p.id === m.payment_id));
-    const nearest = [...myClasses].sort((a, b) => (a.starts_at < t ? 1 : 0) - (b.starts_at < t ? 1 : 0) || Math.abs(a.starts_at - t) - Math.abs(b.starts_at - t))[0];
-    const price = nearest?.price ?? [...myPays].reverse().find((p) => p.lesson_price)?.lesson_price ?? 0;
-    out.push({
+  const out = studs.results.map((st) => {
+    const x = lg.students.get(st.id);
+    return {
       id: st.id,
       name: st.name,
-      price,
-      payments,
-      debts,
-      prepaid: payments.reduce((a, p) => a + Math.max(0, p.lessons - p.marks.length), 0),
-      debt_count: debts.length,
-      debt_sum: debts.reduce((a, d) => a + d.price, 0),
-      lesson_dates: myClasses.map((c) => c.starts_at),
-    });
-  }
+      price: x?.price ?? 0,
+      debt_count: x?.debt_count ?? 0,
+      debt_sum: x?.debt_sum ?? 0,
+      debt_dates: x?.debt_dates ?? [],
+      prepaid: x?.prepaid ?? 0,
+      packages: pays.results.filter((p) => p.student_id === st.id),
+    };
+  });
   return json({ students: out });
+});
+
+/** «✓ Оплатил(а)» на уроке: оплата ровно за этот урок (или снять её). */
+route('POST', '/lesson-pay', async (env, _req, _p, body) => {
+  const sid = int(body.student_id, 1, 1e9);
+  const startsAt = int(body.starts_at, 0, 1e14);
+  const key = classKey(sid, startsAt);
+  if (body.paid === false) {
+    await env.DB.prepare('DELETE FROM payments WHERE class_key = ?').bind(key).run();
+    return json({ ok: true });
+  }
+  const c = await env.DB.prepare("SELECT price FROM classes WHERE student_id = ? AND starts_at = ? AND status = 'planned'").bind(sid, startsAt).first<{ price: number }>();
+  if (!c) throw new HttpError(404, 'Урок не найден');
+  const exists = await env.DB.prepare('SELECT id FROM payments WHERE class_key = ?').bind(key).first();
+  if (!exists) {
+    await env.DB.prepare('INSERT INTO payments (student_id, amount, lessons, lesson_price, class_key, paid_at, created_at) VALUES (?, ?, 1, ?, ?, ?, ?)')
+      .bind(sid, c.price, c.price || null, key, Date.now(), Date.now())
+      .run();
+  }
+  return json({ ok: true });
+});
+
+/** Стереть все оплаты и отметки (график и ученики остаются). */
+route('POST', '/wipe-payments', async (env) => {
+  await env.DB.batch([env.DB.prepare('DELETE FROM payments'), env.DB.prepare('DELETE FROM lesson_marks')]);
+  return json({ ok: true });
 });
 
 route('POST', '/payments', async (env, _req, _p, body) => {
@@ -579,8 +608,8 @@ route('POST', '/payments', async (env, _req, _p, body) => {
     .bind(student.id, amount, lessons, lessonPrice, str(body.note, 200), paidAt, Date.now())
     .run();
   const id = Number(res.meta.last_row_id);
-  const absorbed = await absorbDebts(env, student.id, id); // долги сразу закрываются этой оплатой
-  return json({ id, absorbed, ...(await summary(env, student.id)) });
+  const x = (await ledger(env, { studentIds: [student.id] })).students.get(student.id);
+  return json({ id, prepaid: x?.prepaid ?? 0, debt_count: x?.debt_count ?? 0 });
 });
 
 route('DELETE', '/payments/:id', async (env, _req, [id]) => {

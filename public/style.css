@@ -484,3 +484,24 @@ button.pl { font: inherit; color: inherit; background: var(--surface); cursor: p
 .chip.guess { background: var(--amber-soft); border-color: var(--amber); }
 .big-chips .chip { min-width: 52px; font-size: 17px; font-weight: 700; text-align: center; }
 .more-fields summary { cursor: pointer; margin: 4px 0 8px; }
+
+/* ───────── Простая неделя ───────── */
+.pay-chip { font-size: 12px; font-weight: 800; padding: 4px 10px; border-radius: 999px; white-space: nowrap; }
+.pay-chip.ok { background: var(--green-soft); color: var(--green); }
+.pay-chip.bad { background: var(--red); color: #fff; }
+.pay-chip.soft { background: var(--green-soft); color: var(--green); opacity: .8; }
+.row.sched.unpaid { background: var(--red-soft); }
+.row.sched.cancelled-row .row-title { color: var(--muted); }
+s.struck, .struck { text-decoration: line-through; text-decoration-thickness: 2px; color: var(--muted); }
+.week-sum { margin-bottom: 4px; }
+.week-sum.has-debt { border-color: var(--red); }
+.ws-row { display: flex; justify-content: space-between; gap: 10px; align-items: center; }
+.ws-row + .ws-row { margin-top: 6px; }
+.ws-names { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.lesson-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 22px; }
+.big-actions { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; }
+.big-actions .btn.big { min-height: 56px; font-size: 18px; }
+.pay-btn { background: var(--green) !important; color: #fff !important; }
+.big-input { font-size: 20px; min-height: 54px; }
+.debt-row .row-title { white-space: normal; }
+.debt-row .row-sub { white-space: normal; }

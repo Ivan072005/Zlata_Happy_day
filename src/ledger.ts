@@ -1,0 +1,101 @@
+// Простая модель оплат:
+//  • «✓ Оплатил(а)» на уроке → оплата ровно за этот урок (payments.class_key = "ученик|время урока");
+//  • пакет «оплатила 8 наперёд» → оплата без class_key, её уроки сами закрывают прошедшие уроки по порядку;
+//  • прошедший урок без оплаты → «не оплачено» (красный). Долги копятся сами.
+import type { Env } from './types';
+import { addWeeks, weekKeyOf } from './time';
+import { ensureWeek } from './schedule';
+
+export type LessonPay = 'paid' | 'package' | 'unpaid' | 'prepaid' | 'future';
+
+export interface StudentLedger {
+  student_id: number;
+  debt_count: number;
+  debt_sum: number;
+  debt_dates: number[];
+  prepaid: number; // уроков наперёд (после закрытия прошедших)
+  price: number;
+}
+
+export const classKey = (studentId: number, startsAt: number) => `${studentId}|${startsAt}`;
+
+export async function migrateLedger(env: Env) {
+  try {
+    await env.DB.prepare('ALTER TABLE payments ADD COLUMN class_key TEXT').run();
+  } catch {
+    // колонка уже есть
+  }
+}
+
+/** Посчитать статус оплаты каждого урока и сводку по ученикам. */
+export async function ledger(env: Env, opts: { studentIds?: number[] } = {}) {
+  const t = Date.now();
+  // Уроки на месяц вперёд — чтобы «наперёд» распределялось и на будущие уроки
+  for (let i = 0; i <= 4; i++) await ensureWeek(env, addWeeks(weekKeyOf(t), i));
+  const filter = opts.studentIds?.length ? ` AND student_id IN (${opts.studentIds.map(() => '?').join(',')})` : '';
+  const args = opts.studentIds ?? [];
+  const [classes, pays] = await Promise.all([
+    env.DB.prepare(`SELECT student_id, starts_at, price FROM classes WHERE status = 'planned'${filter} ORDER BY starts_at, id`)
+      .bind(...args)
+      .all<{ student_id: number; starts_at: number; price: number }>(),
+    env.DB.prepare(`SELECT id, student_id, lessons, lesson_price, class_key FROM payments WHERE 1 = 1${filter}`)
+      .bind(...args)
+      .all<{ id: number; student_id: number; lessons: number | null; lesson_price: number | null; class_key: string | null }>(),
+  ]);
+
+  const classKeys = new Set(classes.results.map((c) => classKey(c.student_id, c.starts_at)));
+  const direct = new Map<string, number>(); // ключ урока → id оплаты
+  const pool = new Map<number, number>(); // ученик → уроков в пакетах
+  const lastPrice = new Map<number, number>();
+  for (const p of pays.results) {
+    if (p.class_key && classKeys.has(p.class_key)) direct.set(p.class_key, p.id);
+    // оплата за урок, которого больше нет (урок перенесли/удалили), считается как 1 урок наперёд
+    else pool.set(p.student_id, (pool.get(p.student_id) ?? 0) + (p.class_key ? 1 : p.lessons ?? 0));
+    if (p.lesson_price) lastPrice.set(p.student_id, p.lesson_price);
+  }
+
+  const status = new Map<string, { pay: LessonPay; payment_id: number | null }>();
+  const per = new Map<number, StudentLedger>();
+  const get = (sid: number) => {
+    if (!per.has(sid)) per.set(sid, { student_id: sid, debt_count: 0, debt_sum: 0, debt_dates: [], prepaid: 0, price: lastPrice.get(sid) ?? 0 });
+    return per.get(sid)!;
+  };
+  // 1) прошедшие уроки
+  for (const c of classes.results) {
+    if (c.starts_at > t) continue;
+    const k = classKey(c.student_id, c.starts_at);
+    const s = get(c.student_id);
+    if (direct.has(k)) status.set(k, { pay: 'paid', payment_id: direct.get(k)! });
+    else if ((pool.get(c.student_id) ?? 0) > 0) {
+      pool.set(c.student_id, pool.get(c.student_id)! - 1);
+      status.set(k, { pay: 'package', payment_id: null });
+    } else {
+      status.set(k, { pay: 'unpaid', payment_id: null });
+      s.debt_count++;
+      s.debt_sum += c.price;
+      s.debt_dates.push(c.starts_at);
+    }
+  }
+  // 2) наперёд = что осталось в пакетах; будущие уроки, которые оно покроет
+  for (const [sid, n] of pool) get(sid).prepaid = n;
+  // Цена урока ученика: ближайший будущий урок, иначе последний прошедший, иначе из оплаты
+  const futurePrice = new Map<number, number>();
+  const heldPrice = new Map<number, number>();
+  for (const c of classes.results) {
+    if (c.starts_at > t) { if (!futurePrice.has(c.student_id)) futurePrice.set(c.student_id, c.price); }
+    else heldPrice.set(c.student_id, c.price);
+  }
+  const left = new Map(pool);
+  for (const c of classes.results) {
+    if (c.starts_at <= t) continue;
+    const k = classKey(c.student_id, c.starts_at);
+    get(c.student_id);
+    if (direct.has(k)) status.set(k, { pay: 'paid', payment_id: direct.get(k)! });
+    else if ((left.get(c.student_id) ?? 0) > 0) {
+      left.set(c.student_id, left.get(c.student_id)! - 1);
+      status.set(k, { pay: 'prepaid', payment_id: null });
+    } else status.set(k, { pay: 'future', payment_id: null });
+  }
+  for (const s of per.values()) s.price = futurePrice.get(s.student_id) ?? heldPrice.get(s.student_id) ?? s.price;
+  return { status, students: per };
+}

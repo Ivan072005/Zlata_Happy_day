@@ -214,7 +214,6 @@ const routes = [
   [/^#\/sessions\/(\d+)$/, pageSession, 'students'],
   [/^#\/topics$/, pageTopics, 'settings'],
   [/^#\/payments$/, pagePayments, 'payments'],
-  [/^#\/payments-import$/, pagePaymentsImport, 'payments'],
   [/^#\/settings$/, pageSettings, 'settings'],
 ];
 
@@ -843,7 +842,7 @@ function financeBlock(f) {
             .slice(0, 10)
             .map(
               (p) => `<div class="row" data-id="${p.id}"><div class="row-main"><div class="row-title green-text">+${money(p.amount)}${p.lessons ? ` · ${lessonsWord(p.lessons)}` : ''}</div>
-            <div class="row-sub">${new Date(p.paid_at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}${p.lessons ? ` · закрашено ${p.used} из ${p.lessons}` : ''}</div></div>
+            <div class="row-sub">${new Date(p.paid_at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}</div></div>
             <div class="row-end"><button class="pk-del" data-action="del-payment" aria-label="Убрать оплату">✕ Убрать</button></div></div>`,
             )
             .join('')}</div>`
@@ -1063,8 +1062,7 @@ function openLessonItem(d, it) {
     </form>
     <p class="small muted">Изменения — только для этой недели. Следующие недели — по постоянному графику.</p>
     <div class="row-gap">
-      ${it.student_id && st === 'ok' ? `<button class="btn secondary block" data-a="mark">✓ Отметить урок в оплатах</button>
-      <button class="btn ghost block" data-a="pay">💰 Внести оплату</button>` : ''}
+      ${it.student_id && st === 'ok' ? `<button class="btn ghost block" data-a="pay">💰 Оплата наперёд (пакет)</button>` : ''}
       <button class="btn ghost block" data-a="free">🕳 Убрать урок совсем</button>
       ${it.student_id ? `<button class="btn ghost block" data-a="practice">🤖 Открыть практику с ботом</button>
       <a class="btn ghost block" href="#/students/${it.student_id}">Карточка ученика</a>` : ''}
@@ -1280,6 +1278,129 @@ function itemPayBadge(d, it) {
   return '';
 }
 
+// ───────── Простая неделя «как листок» ─────────
+// Нажала на час → ✓ Оплатил(а) / ✗ Отменил(а) / ↔ Заменить. Пустой час → вписать имя.
+const PAY_CHIP = {
+  paid: '<span class="pay-chip ok">✓ оплачено</span>',
+  package: '<span class="pay-chip ok">✓ пакет</span>',
+  unpaid: '<span class="pay-chip bad">не оплачено</span>',
+  prepaid: '<span class="pay-chip soft">оплачено наперёд</span>',
+  future: '',
+};
+const isActive = (it) => it.kind === 'lesson' && !it.cancelled;
+
+/** Записать ученика в свободный час (одно поле — имя). */
+function openSimpleFree(d, it) {
+  const { el, close } = sheet(
+    `${DAY_NAMES[it.day]}, ${it.start}`,
+    `<form id="f-sf">
+      <label class="field"><span>Кто придёт</span><input class="input big-input" name="name" list="students-dl" required maxlength="80" placeholder="Имя" autocomplete="off" autofocus></label>
+      ${studentsDatalist()}
+      <label class="field"><span>Цена, ₴</span><input class="input" type="number" name="price" min="0" inputmode="numeric" placeholder="350" required></label>
+      <button class="btn block big" type="submit">Записать</button>
+    </form>`,
+  );
+  const name = $('[name=name]', el), price = $('[name=price]', el);
+  const fillPrice = () => {
+    const p = priceOf(d, name.value);
+    if (p && !price.value) price.value = p;
+  };
+  name.addEventListener('change', fillPrice);
+  name.addEventListener('input', fillPrice);
+  onSubmit($('#f-sf', el), async (f) => {
+    const s = toMinutesStr(it.start), e = s + 60;
+    const winEnd = toMinutesStr(it.end);
+    await saveWeekLines(
+      d,
+      (lines) => {
+        const parts = [formatLine({ kind: 'lesson', start: it.start, end: fromMinutesStr(e), name: f.name.trim(), price: Number(f.price) })];
+        if (e < winEnd) parts.push(formatLine({ kind: 'free', start: fromMinutesStr(e), end: it.end }));
+        lines.splice(it.line - 1, 1, ...parts);
+      },
+      `${f.name.trim()} — ${it.start} ✓`,
+    );
+    close();
+  });
+}
+
+/** Урок: три главные кнопки. Всё остальное — в «ещё». */
+function openSimpleLesson(d, it, group) {
+  const cancelled = it.cancelled;
+  const payLine =
+    it.pay === 'paid' ? '<span class="green-text">✓ оплачено</span>'
+    : it.pay === 'package' ? '<span class="green-text">✓ оплачено (из пакета)</span>'
+    : it.pay === 'unpaid' ? '<span class="red-text">не оплачено</span>'
+    : it.pay === 'prepaid' ? '<span class="green-text">оплачено наперёд</span>' : '';
+  const { el, close } = sheet(
+    `${DAY_NAMES[it.day]}, ${it.start}`,
+    `<div class="lesson-head"><b class="${cancelled ? 'struck' : ''}">${esc(it.name)}</b><span class="muted">${money(it.price)}</span></div>
+    ${cancelled ? '<p class="muted" style="margin:4px 0 0">Отменил(а) — час свободен</p>' : payLine ? `<p style="margin:4px 0 0">${payLine}</p>` : ''}
+    <div class="big-actions">
+      ${
+        cancelled
+          ? `<button class="btn big block" data-a="other">＋ Записать другого</button>
+             <button class="btn ghost big block" data-a="restore">↩ Вернуть урок</button>`
+          : `${it.pay === 'paid'
+              ? `<button class="btn ghost big block" data-a="unpay">Снять оплату</button>`
+              : it.pay === 'package' || it.pay === 'prepaid' ? ''
+              : `<button class="btn big block pay-btn" data-a="pay">✓ Оплатил(а)</button>`}
+             <button class="btn ghost big block" data-a="cancel">✗ Отменил(а)</button>
+             <div class="replace-box"><button class="btn ghost big block" data-a="replace">↔ Заменить на другого</button></div>`
+      }
+    </div>
+    <button class="link-btn mt" data-a="more">Ещё: перенести, время, цена…</button>`,
+  );
+  el.addEventListener('click', async (e) => {
+    const a = e.target.closest('[data-a]')?.dataset.a;
+    if (!a) return;
+    try {
+      if (a === 'pay' || a === 'unpay') {
+        if (!it.student_id || !it.starts_at) throw new Error('Не нашёл урок — обнови страницу');
+        await api('/lesson-pay', { method: 'POST', body: { student_id: it.student_id, starts_at: it.starts_at, paid: a === 'pay' } });
+        close();
+        toast(a === 'pay' ? `✓ ${it.name} — оплачено` : 'Оплата снята');
+        render();
+      } else if (a === 'cancel') {
+        await saveWeekLines(d, (lines) => (lines[it.line - 1] = formatLine({ ...it, status: 'cancelled', to: undefined })), `${it.name} — отменил(а)`);
+        close();
+      } else if (a === 'restore') {
+        if (group.some((g) => g !== it && isActive(g))) throw new Error('В это время уже записан другой ученик');
+        await saveWeekLines(d, (lines) => (lines[it.line - 1] = formatLine({ ...it, status: 'ok', cancelled: false, to: undefined })), 'Урок возвращён');
+        close();
+      } else if (a === 'replace' || a === 'other') {
+        const box = a === 'replace' ? $('.replace-box', el) : $('.big-actions', el);
+        box.innerHTML = `<form id="f-rep" class="mt">
+          <label class="field"><span>Кто вместо ${esc(it.name)}</span><input class="input big-input" name="name" list="students-dl" required maxlength="80" placeholder="Имя" autocomplete="off"></label>
+          ${studentsDatalist()}
+          <label class="field"><span>Цена, ₴</span><input class="input" type="number" name="price" min="0" inputmode="numeric" value="${it.price}" required></label>
+          <button class="btn big block" type="submit">Записать</button></form>`;
+        const nm = $('[name=name]', el);
+        nm.focus();
+        nm.addEventListener('change', () => {
+          const p = priceOf(d, nm.value);
+          if (p) $('[name=price]', el).value = p;
+        });
+        onSubmit($('#f-rep', el), async (f) => {
+          await saveWeekLines(
+            d,
+            (lines) => {
+              lines[it.line - 1] = formatLine({ ...it, status: 'cancelled', to: undefined }); // старое имя — зачёркнуто
+              lines.splice(it.line, 0, formatLine({ kind: 'lesson', start: it.start, end: it.end, name: f.name.trim(), price: Number(f.price) }));
+            },
+            `${it.name} → ${f.name.trim()} ✓`,
+          );
+          close();
+        });
+      } else if (a === 'more') {
+        close();
+        openLessonItem(d, it);
+      }
+    } catch (err) {
+      if (!(err instanceof AuthError)) toast(err.message);
+    }
+  });
+}
+
 async function pageSchedule(week) {
   const [d, st] = await Promise.all([api(`/week${week ? `?week=${week}` : ''}`), api('/students')]);
   schedStudents = st.students.filter((s) => !s.archived);
@@ -1287,7 +1408,7 @@ async function pageSchedule(week) {
     title: 'Расписание',
     action: `<a class="btn secondary" style="min-height:38px;padding:6px 12px" href="#/template">📋 Постоянный<span class="hide-sm"> график</span></a>`,
   });
-  setFab('Урок', () => openAddItem(d));
+  setFab(null);
 
   const from = new Date(`${d.week}T00:00:00`);
   const last = new Date(from.getFullYear(), from.getMonth(), from.getDate() + 6);
@@ -1296,7 +1417,6 @@ async function pageSchedule(week) {
       ? `${from.getDate()}–${last.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}`
       : `${from.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })} – ${last.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })}`;
   const label = d.week === d.current ? 'эта неделя' : d.prev === d.current ? 'следующая неделя' : d.next === d.current ? 'прошлая неделя' : d.week > d.current ? 'будущая неделя' : 'прошедшая неделя';
-  const t = d.totals;
   const todayKey = new Date().toDateString();
   const nowMs = Date.now();
 
@@ -1320,76 +1440,74 @@ async function pageSchedule(week) {
     return;
   }
 
-  html += `<div class="stats three">
-      <div class="stat"><div class="stat-value">${t.lessons}</div><div class="stat-label">${plural(t.lessons, 'урок', 'урока', 'уроков')}${t.cancelled ? ` · ${t.cancelled} отм.` : ''}</div></div>
-      <div class="stat"><div class="stat-value">${money(t.expected)}</div><div class="stat-label">ожидается</div></div>
-      <div class="stat"><div class="stat-value ${d.items.some((i) => i.status === 'pending') ? 'amber-text' : ''}">${d.items.filter((i) => i.status === 'pending').length}</div><div class="stat-label">ждут переноса</div></div>
-    </div>
-    <div class="week-actions">
-      ${d.edited ? `<span class="badge amber">✏️ неделя изменена</span><button class="link-btn" data-act="reset">↺ Вернуть как в постоянном</button>` : `<span class="small muted">По постоянному графику. Нажми на урок или окно, чтобы изменить только эту неделю.</span>`}
-      <a class="link-btn" href="#/week-text/${d.week}">✏️ Текстом</a>
+  // Итог недели: кто оплатил, кто нет (только прошедшие уроки)
+  const held = d.items.filter((it) => isActive(it) && it.starts_at && it.starts_at <= nowMs);
+  const paid = held.filter((it) => it.pay === 'paid' || it.pay === 'package');
+  const unpaid = held.filter((it) => it.pay === 'unpaid');
+  const byName = new Map();
+  for (const it of unpaid) byName.set(it.name, (byName.get(it.name) ?? 0) + 1);
+  if (held.length) {
+    html += `<div class="card week-sum ${unpaid.length ? 'has-debt' : ''}">
+      <div class="ws-row"><b>Итог недели</b><span class="small muted">прошло уроков: ${held.length}</span></div>
+      <div class="ws-row"><span class="green-text"><b>✓ оплатили: ${paid.length}</b></span><span class="${unpaid.length ? 'red-text' : 'muted'}"><b>✗ не оплатили: ${unpaid.length}</b></span></div>
+      ${unpaid.length ? `<div class="ws-names">${[...byName].map(([n, c]) => `<span class="badge red">${esc(n)}${c > 1 ? ` ×${c}` : ''}</span>`).join('')}</div>` : ''}
     </div>`;
-
-  // Отменённые уроки, которые ещё нужно перенести
-  const pending = d.items.filter((it) => it.kind === 'lesson' && it.status === 'pending');
-  if (pending.length) {
-    html += `<div class="card pending-card mt"><b>⏳ Ждут переноса · ${pending.length}</b>
-      <div class="list mt">${pending
-        .map(
-          (it) => `<div class="row" data-line="${it.line}"><div class="row-main"><div class="row-title">${esc(it.name)}</div>
-          <div class="row-sub">был: ${DAY_NAMES[it.day].toLowerCase()}, ${it.start} · ${money(it.price)}</div></div>
-          <div class="row-end"><button class="btn" style="min-height:36px;padding:6px 12px" data-move="${it.line}">↪ Перенести</button></div></div>`,
-        )
-        .join('')}</div></div>`;
   }
+  if (d.edited) html += `<div class="week-actions"><span class="badge amber">✏️ неделя изменена</span><button class="link-btn" data-act="reset">↺ Вернуть как в постоянном</button></div>`;
 
   for (let i = 0; i < 7; i++) {
     const day = new Date(from.getFullYear(), from.getMonth(), from.getDate() + i);
     const items = d.items.filter((it) => it.day === i);
+    if (!items.length && i >= 5) continue;
     const isToday = day.toDateString() === todayKey;
-    const visible = items.filter((it) => {
-      if (it.kind === 'lesson') return true;
-      const [eh, em] = it.end.split(':').map(Number);
-      return new Date(day.getFullYear(), day.getMonth(), day.getDate(), eh, em).getTime() > nowMs; // прошедшие окна не показываем
+    // Группы по времени: отменённый + записанный вместо него — одной строкой «~~Маша~~ → Оля»
+    const groups = new Map();
+    for (const it of items) {
+      if (it.kind !== 'lesson') {
+        const [eh, em] = it.end.split(':').map(Number);
+        if (new Date(day.getFullYear(), day.getMonth(), day.getDate(), eh, em).getTime() <= nowMs) continue; // прошедшие окна не нужны
+      }
+      const k = it.start;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(it);
+    }
+    const rows = [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([start, g]) => {
+      const lessons = g.filter((x) => x.kind === 'lesson');
+      if (!lessons.length) return slotRow(g[0], `data-line="${g[0].line}" style="cursor:pointer"`);
+      const active = lessons.find(isActive);
+      const gone = lessons.filter((x) => !isActive(x));
+      const main = active ?? gone[gone.length - 1];
+      const names = `${gone.map((x) => `<s class="struck">${esc(x.name)}</s>`).join(' ')}${active ? `${gone.length ? ' <span class="muted">→</span> ' : ''}${esc(active.name)}` : ''}`;
+      const cls = !active ? 'cancelled-row' : active.pay === 'unpaid' ? 'unpaid' : '';
+      return `<div class="row sched ${cls}" data-line="${main.line}">
+        <div class="sched-time"><b>${start}</b><span>${main.end}</span></div>
+        <div class="row-main"><div class="row-title">${names}</div><div class="row-sub">${active ? money(active.price) : 'отменил(а) · свободно'}</div></div>
+        <div class="row-end">${active ? PAY_CHIP[active.pay] ?? '' : ''}</div></div>`;
     });
-    if (!visible.length && i >= 5) continue;
-    const sum = items.filter((it) => it.kind === 'lesson' && !it.cancelled).reduce((a, it) => a + it.price, 0);
+    const sum = items.filter(isActive).reduce((a, it) => a + it.price, 0);
     html += `<div class="section-title day ${isToday ? 'today' : ''}"><span>${day.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' })}${isToday ? ' · сегодня' : ''}</span>
         <span class="small muted" style="font-weight:500">${sum ? money(sum) : ''}</span></div>
-      ${
-        visible.length
-          ? `<div class="list">${visible
-              .map((it) =>
-                it.kind === 'lesson'
-                  ? `<div class="row sched ${it.cancelled ? 'cancelled' : ''} ${it.status === 'pending' ? 'pending' : ''}" data-line="${it.line}">
-                    <div class="sched-time"><b>${it.start}</b><span>${it.end}</span></div>
-                    <div class="row-main"><div class="row-title">${esc(it.name)}</div><div class="row-sub">${money(it.price)}${
-                      it.from ? ` · <span class="from-mark">↩ с ${DAY_SHORT[it.from.day]}, ${it.from.time}</span>` : ''
-                    }${it.cancelled ? ' · <span class="free-mark">время свободно</span>' : ''}</div></div>
-                    <div class="row-end">${itemPayBadge(d, it)}</div></div>`
-                  : slotRow(it, `data-line="${it.line}" style="cursor:pointer"`),
-              )
-              .join('')}</div>`
-          : '<div class="day-empty">Нет уроков</div>'
-      }`;
+      ${rows.length ? `<div class="list">${rows.join('')}</div>` : '<div class="day-empty">Нет уроков</div>'}`;
   }
+  html += `<p class="small muted" style="text-align:center;margin-top:18px">Нажми на час: ✓ оплатил · ✗ отменил · ↔ заменить. Пустой час — вписать имя.<br>
+    <a class="link-btn" href="#/week-text/${d.week}">Редактировать неделю текстом</a> · <button class="link-btn" data-act="add">+ урок в другое время</button></p>`;
 
   $('#view').innerHTML = html;
   $('#view').onclick = async (e) => {
     try {
       if (e.target.closest('[data-act=reset]')) {
-        if (!confirm('Вернуть эту неделю как в постоянном графике? Ручные изменения недели пропадут (оплаты останутся).')) return;
+        if (!confirm('Вернуть эту неделю как в постоянном графике? Замены и отмены этой недели пропадут.')) return;
         await api('/week/reset', { method: 'POST', body: { week: d.week } });
         toast('Неделя как в постоянном графике ✓');
         return render();
       }
-      const mv = e.target.closest('[data-move]');
-      if (mv) return openMoveItem(d, d.items.find((x) => x.line === Number(mv.dataset.move)));
+      if (e.target.closest('[data-act=add]')) return openAddItem(d);
       const r = e.target.closest('[data-line]');
       if (!r) return;
       const it = d.items.find((x) => x.line === Number(r.dataset.line));
-      if (it.kind === 'lesson') openLessonItem(d, it);
-      else openFreeItem(d, it);
+      if (it.kind !== 'lesson') return openSimpleFree(d, it);
+      const group = d.items.filter((x) => x.day === it.day && x.start === it.start);
+      openSimpleLesson(d, it, group);
     } catch (err) {
       if (!(err instanceof AuthError)) toast(err.message);
     }
@@ -1570,9 +1688,7 @@ async function pageTextEditor(mode, week = null) {
   };
 }
 
-// ───────── Оплаты (как в заметках) ─────────
-// Вид как в её заметке: имя → «✓ 1 - 17.10» … «○ 8». Тап по пустому кружку — сразу сегодняшняя дата.
-// Тап по закрашенному — поменять дату / снять. Долг — строки «1 - 03.10» без кружка.
+// ───────── Оплаты: кто должен и у кого наперёд ─────────
 const shortDate = (v) => {
   const d = typeof v === 'string' ? new Date(`${v}T12:00:00`) : new Date(v);
   return d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' });
@@ -1580,307 +1696,94 @@ const shortDate = (v) => {
 const isoDate = (ms) => toLocalInput(ms).slice(0, 10);
 const lessonsWord = (n) => `${n} ${plural(n, 'урок', 'урока', 'уроков')}`;
 
-function noteBlock(s, { expanded = false } = {}) {
-  const sum = [];
-  if (s.debt_count) sum.push(`<span class="red-text">долг ${s.debt_count}</span>`);
-  if (s.prepaid) sum.push(`<span class="green-text">наперёд ${s.prepaid}</span>`);
-  const pk = s.payments;
-  const shown = expanded ? pk : pk.slice(-2);
-  const hidden = pk.length - shown.length;
-
-  const pkHtml = shown
-    .map((p, idx) => {
-      const lines = [];
-      p.marks.forEach((m, i) =>
-        lines.push(`<button class="nl done" data-mark="${m.id}" data-sid="${s.id}"><span class="nl-c">✓</span><span class="nl-t">${i + 1} - ${shortDate(m.date)}</span></button>`),
-      );
-      for (let i = p.marks.length; i < p.lessons; i++) {
-        lines.push(`<button class="nl empty" data-fill="${p.id}" data-sid="${s.id}"><span class="nl-c"></span>${i + 1}</button>`);
-      }
-      return `${idx || hidden ? '<div class="nl-sep"></div>' : ''}
-        <div class="nl-pay"><span>оплата ${shortDate(p.paid_at)}${p.amount ? ` · ${money(p.amount)}` : ''}${p.lessons ? ` · ${lessonsWord(p.lessons)}` : ''}</span>
-          <button class="nl-x" data-del-pay="${p.id}" data-label="${esc(`${s.name}: ${p.lessons ? lessonsWord(p.lessons) : money(p.amount)} от ${shortDate(p.paid_at)}`)}" aria-label="Убрать оплату">✕</button></div>
-        ${lines.join('')}`;
-    })
-    .join('');
-
-  const debtHtml = s.debts.length
-    ? `${pk.length ? '<div class="nl-sep"></div>' : ''}<div class="nl-pay red-text"><span>не оплачено · ${lessonsWord(s.debts.length)}${s.debt_sum ? ` · ${money(s.debt_sum)}` : ''}</span></div>${s.debts
-        .map((m, i) => `<button class="nl debt" data-mark="${m.id}" data-sid="${s.id}">${i + 1} - ${shortDate(m.date)}</button>`)
-        .join('')}`
-    : '';
-
-  return `<section class="pnote" data-name="${esc(s.name.toLowerCase())}">
-    <div class="note-head"><a href="#/students/${s.id}" class="note-name">${esc(s.name)}</a>
-      <span class="note-sum">${sum.join(' · ')}</span>
-      <button class="note-add" data-pay="${s.id}" aria-label="Добавить оплату">＋</button></div>
-    ${hidden > 0 ? `<button class="link-btn small" data-more="${s.id}">ещё ${hidden} ${plural(hidden, 'оплата', 'оплаты', 'оплат')}</button>` : ''}
-    ${pkHtml}${debtHtml}
-    ${!pk.length && !s.debts.length ? '<div class="nl muted" style="cursor:default">оплат пока нет</div>' : ''}
-    <button class="nl add-debt" data-debt="${s.id}">+ урок без оплаты</button>
-  </section>`;
-}
-
-/** Окно: поменять дату / снять отметку / записать урок без оплаты. */
-function openMarkSheet(s, { mark = null, debt = false } = {}) {
-  const now = Date.now();
-  const dates = [...new Set(s.lesson_dates.map((t) => isoDate(t)))].filter((d) => new Date(`${d}T12:00:00`).getTime() <= now + 7 * 864e5);
-  const { el, close } = sheet(
-    mark ? `${s.name} · ${shortDate(mark.date)}` : `${s.name} · урок без оплаты`,
-    `<form id="f-mark">
-      ${dates.length ? `<div class="chips" id="mark-dates">${dates.map((d) => `<button type="button" class="chip" data-d="${d}">${shortDate(d)}</button>`).join('')}</div>` : ''}
-      <label class="field"><span>Дата урока</span><input class="input" type="date" name="date" required value="${mark ? mark.date : isoDate(now)}"></label>
-      <button class="btn block big" type="submit">${mark ? 'Сохранить дату' : 'Записать в долг'}</button>
-    </form>
-    ${mark ? `<button class="btn danger block mt" data-a="clear">${mark.payment_id ? 'Снять галочку' : 'Удалить из долга'}</button>` : ''}`,
-  );
-  $('#mark-dates', el)?.addEventListener('click', (e) => {
-    const c = e.target.closest('[data-d]');
-    if (!c) return;
-    $$('#mark-dates .chip', el).forEach((x) => x.classList.toggle('on', x === c));
-    $('[name=date]', el).value = c.dataset.d;
-  });
-  onSubmit($('#f-mark', el), async (f) => {
-    if (mark) await api(`/marks/${mark.id}`, { method: 'PATCH', body: { date: f.date } });
-    else await api('/marks', { method: 'POST', body: { student_id: s.id, date: f.date, debt } });
-    close();
-    toast(mark ? 'Дата изменена ✓' : 'Записано в долг');
-    render();
-  });
-  el.addEventListener('click', async (e) => {
-    if (!e.target.closest('[data-a=clear]')) return;
-    try {
-      await api(`/marks/${mark.id}`, { method: 'DELETE' });
-      close();
-      toast('Отметка снята');
-      render();
-    } catch (err) {
-      if (!(err instanceof AuthError)) toast(err.message);
-    }
-  });
-}
-
 async function pagePayments() {
-  setHeader({ title: 'Оплаты', action: `<a class="btn secondary" style="min-height:38px;padding:6px 12px" href="#/payments-import">📋 Из заметок</a>` });
+  setHeader({ title: 'Оплаты' });
   setFab('Оплата', () => openPaymentSheet(null));
   const { students } = await api('/payments-board');
-  const totalDebt = students.reduce((a, s) => a + s.debt_sum, 0);
-  let filter = 'all';
-  const expanded = new Set();
-
-  const draw = () => {
-    const q = ($('#q')?.value ?? '').trim().toLowerCase();
-    const list = students
-      .filter((s) => (filter === 'debt' ? s.debt_count : filter === 'prepaid' ? s.prepaid : true))
-      .filter((s) => !q || s.name.toLowerCase().includes(q))
-      // Сначала те, у кого есть оплаты или долг, по алфавиту — как в заметке
-      .sort((a, b) => (b.payments.length + b.debts.length > 0) - (a.payments.length + a.debts.length > 0) || a.name.localeCompare(b.name, 'ru'));
-    $('#pay-list').innerHTML = list.length ? list.map((s) => noteBlock(s, { expanded: expanded.has(s.id) })).join('') : '<div class="empty">Никого не найдено</div>';
-  };
+  const debtors = students.filter((s) => s.debt_count).sort((a, b) => b.debt_sum - a.debt_sum || b.debt_count - a.debt_count);
+  const ahead = students.filter((s) => s.prepaid > 0).sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  const total = debtors.reduce((a, s) => a + s.debt_sum, 0);
 
   $('#view').innerHTML = `
-    <div class="note-top">
-      <div class="chips" id="pay-filter" style="margin:0">
-        <button class="chip on" data-f="all">Все</button>
-        <button class="chip" data-f="debt">Долг${totalDebt ? ` · ${money(totalDebt)}` : ''}</button>
-        <button class="chip" data-f="prepaid">Наперёд</button>
-      </div>
-      <label class="search" style="margin:10px 0 0">${icon('search')}<input class="input" type="search" placeholder="Поиск" id="q" autocomplete="off"></label>
-    </div>
-    <div id="pay-list" class="notes"></div>
-    <p class="small muted" style="text-align:center">Тап по пустому кружку — урок сегодня ✓. Тап по галочке — поменять дату.</p>`;
-  draw();
+    <div class="section-title">Не оплачено${total ? ` · ${money(total)}` : ''}</div>
+    ${
+      debtors.length
+        ? `<div class="list">${debtors
+            .map(
+              (s) => `<div class="row debt-row" data-sid="${s.id}">
+              <div class="row-main"><div class="row-title">${esc(s.name)} <span class="red-text">— ${lessonsWord(s.debt_count)}</span></div>
+                <div class="row-sub">${s.debt_dates.map((t) => shortDate(t)).join(', ')}</div></div>
+              <div class="row-end"><b class="red-text">${money(s.debt_sum)}</b></div></div>`,
+            )
+            .join('')}</div>`
+        : '<div class="card empty"><div class="emoji">🎉</div>Все уроки оплачены</div>'
+    }
+    <div class="section-title">Оплачено наперёд</div>
+    ${
+      ahead.length
+        ? `<div class="list">${ahead
+            .map(
+              (s) => `<div class="row" data-sid="${s.id}"><div class="row-main"><div class="row-title">${esc(s.name)}</div></div>
+              <div class="row-end"><span class="badge green">${lessonsWord(s.prepaid)}</span></div></div>`,
+            )
+            .join('')}</div>`
+        : '<p class="small muted" style="margin:0 4px">Нет. «＋ Оплата» внизу — если заплатили пакетом наперёд.</p>'
+    }
+    <p class="small muted" style="text-align:center;margin-top:18px">Долги копятся сами: урок прошёл, а «✓ Оплатил(а)» не нажата — он здесь.<br>
+      Пакет наперёд сам закрывает уроки по порядку.</p>`;
 
-  $('#q').oninput = draw;
-  $('#pay-filter').onclick = (e) => {
-    const b = e.target.closest('[data-f]');
-    if (!b) return;
-    filter = b.dataset.f;
-    $$('#pay-filter .chip').forEach((c) => c.classList.toggle('on', c === b));
-    draw();
+  $('#view').onclick = (e) => {
+    const r = e.target.closest('[data-sid]');
+    if (r) openStudentPay(students.find((s) => s.id === Number(r.dataset.sid)));
   };
-  const byId = (id) => students.find((x) => x.id === Number(id));
-  $('#view').onclick = async (e) => {
+}
+
+/** Ученик в «Оплатах»: долг с датами, оплаты пакетом, кнопки «оплатила всё» / «+ пакет». */
+function openStudentPay(s) {
+  const { el, close } = sheet(
+    s.name,
+    `${s.debt_count ? `<p class="red-text" style="margin-top:0"><b>Не оплачено ${lessonsWord(s.debt_count)} · ${money(s.debt_sum)}</b><br><span class="small">${s.debt_dates.map((t) => shortDate(t)).join(', ')}</span></p>` : ''}
+    ${s.prepaid ? `<p class="green-text" style="margin-top:0"><b>Наперёд ${lessonsWord(s.prepaid)}</b></p>` : ''}
+    <div class="big-actions">
+      ${s.debt_count ? `<button class="btn big block pay-btn" data-a="all">✓ Оплатил(а) весь долг · ${lessonsWord(s.debt_count)}</button>` : ''}
+      <button class="btn ghost big block" data-a="pkg">＋ Оплата наперёд (пакет)</button>
+      <a class="btn ghost block" href="#/students/${s.id}">Карточка ученика</a>
+    </div>
+    ${
+      s.packages.length
+        ? `<div class="section-title">Оплаты пакетом</div><div class="list">${s.packages
+            .map(
+              (p) => `<div class="row"><div class="row-main"><div class="row-title">${p.lessons ? lessonsWord(p.lessons) : money(p.amount)}</div>
+              <div class="row-sub">${shortDate(p.paid_at)}${p.amount ? ` · ${money(p.amount)}` : ''}</div></div>
+              <div class="row-end"><button class="pk-del" data-del="${p.id}">✕ Убрать</button></div></div>`,
+            )
+            .join('')}</div>`
+        : ''
+    }`,
+  );
+  el.addEventListener('click', async (e) => {
+    const a = e.target.closest('[data-a]')?.dataset.a;
+    const del = e.target.closest('[data-del]');
     try {
-      const more = e.target.closest('[data-more]');
-      if (more) {
-        expanded.add(Number(more.dataset.more));
-        return draw();
-      }
-      // Одно нажатие: пустой кружок → урок сегодня
-      const fill = e.target.closest('[data-fill]');
-      if (fill) {
-        fill.disabled = true;
-        fill.classList.replace('empty', 'done');
-        fill.querySelector('.nl-c').textContent = '✓';
-        await api('/marks', { method: 'POST', body: { student_id: Number(fill.dataset.sid), payment_id: Number(fill.dataset.fill), date: isoDate(Date.now()) } });
-        toast(`✓ ${shortDate(Date.now())} — если урок был в другой день, нажми на галочку`);
-        return render();
-      }
-      const mk = e.target.closest('[data-mark]');
-      if (mk) {
-        const s = byId(mk.dataset.sid);
-        const mark = [...s.payments.flatMap((p) => p.marks), ...s.debts].find((m) => m.id === Number(mk.dataset.mark));
-        return openMarkSheet(s, { mark });
-      }
-      const debt = e.target.closest('[data-debt]');
-      if (debt) return openMarkSheet(byId(debt.dataset.debt), { debt: true });
-      const del = e.target.closest('[data-del-pay]');
-      if (del) {
-        if (!confirm(`Убрать оплату ${del.dataset.label}? Отмеченные в ней уроки перейдут в долг.`)) return;
-        await api(`/payments/${del.dataset.delPay}`, { method: 'DELETE' });
-        toast('Оплата убрана');
-        return render();
-      }
-      const pay = e.target.closest('[data-pay]');
-      if (pay) {
-        const s = byId(pay.dataset.pay);
+      if (a === 'all') {
+        await api('/payments', { method: 'POST', body: { student_id: s.id, amount: s.debt_sum || 1, lessons: s.debt_count, lesson_price: s.price || null, note: 'оплата долга' } });
+        close();
+        toast(`✓ ${s.name}: долг оплачен`);
+        render();
+      } else if (a === 'pkg') {
+        close();
         openPaymentSheet({ id: s.id, name: s.name }, null, { price: s.price });
+      } else if (del) {
+        if (!confirm('Убрать эту оплату?')) return;
+        await api(`/payments/${del.dataset.del}`, { method: 'DELETE' });
+        close();
+        toast('Оплата убрана');
+        render();
       }
     } catch (err) {
       if (!(err instanceof AuthError)) toast(err.message);
     }
-  };
-}
-
-// ───────── Перенос из заметок ─────────
-// Правила как в её заметке: ✓ + дата = оплачено; номер + дата без ✓ = долг; номер без даты = оплачено наперёд.
-// Если при копировании галочки потерялись — панель угадывает и даёт поправить одним нажатием.
-function parseNotes(text) {
-  const today = new Date();
-  const toIso = (dd, mm) => {
-    let y = today.getFullYear();
-    const d = new Date(y, mm - 1, dd);
-    if (d.getTime() > today.getTime() + 60 * 864e5) y -= 1; // «17.10» в январе — прошлый год
-    return `${y}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
-  };
-  const students = [];
-  let cur = null;
-  for (const raw of String(text).split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line) continue;
-    const m = line.match(/^(?:[-*•]\s*)?(\[[ xX]\]|✓|✔|☑|✅|☑️|✔️|\+|○|◦|◯|☐|⚪|□)?\s*(\d{1,3})?\s*(?:[-–—.)]\s*)?(\d{1,2})?[./]?(\d{1,2})?\s*$/);
-    const hasNum = m && m[2] && !m[4];
-    if (!m || (!m[2] && !m[3])) {
-      // строка без номера и даты — имя ученика (заголовок «Оплаты» пропускаем)
-      if (/^оплат/i.test(line) || !/[a-zа-яёіїєґ]/i.test(line)) continue;
-      cur = { name: line.replace(/[:\s]+$/, ''), items: [] };
-      students.push(cur);
-      continue;
-    }
-    if (!cur) continue;
-    const marker = m[1] ?? '';
-    const checked = /x|✓|✔|☑|✅|\+/i.test(marker);
-    const unchecked = /\[ \]|○|◦|◯|☐|⚪|□/.test(marker);
-    let num = null, date = null;
-    if (m[3] && m[4]) {
-      // «1 - 17.10» или «17.10»
-      num = m[2] ? Number(m[2]) : null;
-      date = toIso(Number(m[3]), Number(m[4]));
-    } else {
-      num = Number(m[2] ?? m[3]);
-    }
-    cur.items.push({ num, date, checked, unchecked, marker: !!marker });
-  }
-  // Разбить на «серии» (нумерация начинается заново с 1) и понять, что это: оплата или долг
-  for (const s of students) {
-    const runs = [];
-    let run = null, prev = 0;
-    for (const it of s.items) {
-      if (!run || (it.num !== null && it.num <= prev)) {
-        run = { items: [] };
-        runs.push(run);
-      }
-      run.items.push(it);
-      if (it.num !== null) prev = it.num;
-    }
-    s.runs = runs.map((r, i) => {
-      const dated = r.items.filter((x) => x.date);
-      const bare = r.items.filter((x) => !x.date).length;
-      let type;
-      if (bare) type = 'package';
-      else if (r.items.some((x) => x.marker)) type = dated.every((x) => x.checked) ? 'package' : 'debt';
-      else type = i === runs.length - 1 ? 'debt' : 'package'; // галочки потерялись: последняя серия с датами — долг
-      return { type, dates: dated.map((x) => x.date), empty: bare, guessed: !bare && !r.items.some((x) => x.marker) };
-    });
-    delete s.items;
-  }
-  return students.filter((s) => s.runs.length);
-}
-
-async function pagePaymentsImport() {
-  setHeader({ title: 'Перенос из заметок', back: '#/payments' });
-  const { students: known } = await api('/students');
-  const names = new Set(known.filter((s) => !s.archived).map((s) => s.name.trim().toLowerCase()));
-  $('#view').innerHTML = `
-    <div class="card small">Открой заметку «Оплаты» → выдели всё → «Скопировать» → вставь сюда. Панель сама разберёт:
-      <b>✓ с датой</b> — оплачено, <b>номер с датой без ✓</b> — долг, <b>номер без даты</b> — оплачено наперёд.</div>
-    <textarea class="input tpl mt" id="notes" spellcheck="false" placeholder="Вероника&#10;✓ 1 - 17.10&#10;✓ 2 - 24.10&#10;3&#10;4&#10;&#10;Дарья&#10;1 - 03.10&#10;2 - 05.10"></textarea>
-    <div id="imp-preview"></div>`;
-  const ta = $('#notes');
-  let parsed = [];
-
-  const runHtml = (r, si, ri) => `<div class="imp-run">
-      <div>${
-        r.type === 'debt'
-          ? `<b class="red-text">Долг · ${lessonsWord(r.dates.length)}</b>`
-          : `<b>Оплата · ${lessonsWord(r.dates.length + r.empty)}</b> <span class="muted">(${r.dates.length} проведено${r.empty ? `, ${r.empty} наперёд` : ''})</span>`
-      }
-        <div class="small muted">${r.dates.map((d) => shortDate(d)).join(', ') || '—'}</div></div>
-      ${r.empty ? '' : `<button class="chip ${r.guessed ? 'guess' : ''}" data-flip="${si}:${ri}">${r.type === 'debt' ? 'это оплачено?' : 'это долг?'}</button>`}
-    </div>`;
-
-  // Превью рисуется из parsed (ручные переключения «оплата/долг» сохраняются)
-  const renderPreview = () => {
-    if (!parsed.length) {
-      $('#imp-preview').innerHTML = ta.value.trim() ? '<div class="empty small">Не нашёл учеников. Каждый ученик — имя отдельной строкой, ниже его уроки.</div>' : '';
-      return;
-    }
-    const replace = $('#imp-replace')?.checked ?? true;
-    $('#imp-preview').innerHTML = `
-      <div class="section-title">Что поняла панель · ${parsed.length} ${plural(parsed.length, 'ученик', 'ученика', 'учеников')}</div>
-      <div class="notes">${parsed
-        .map(
-          (s, si) => `<section class="pnote"><div class="note-head"><b class="note-name">${esc(s.name)}</b>
-            ${names.has(s.name.trim().toLowerCase()) ? '' : '<span class="badge accent">новый ученик</span>'}</div>
-            ${s.runs.map((r, ri) => runHtml(r, si, ri)).join('')}</section>`,
-        )
-        .join('')}</div>
-      <p class="small muted">Если галочки при копировании потерялись, панель угадала «оплата или долг» — проверь жёлтые кнопки.</p>
-      <label class="switch-row card mt" style="padding:12px 14px"><div><b>Заменить</b><small>Удалить оплаты, которые уже есть у этих учеников в панели, и записать заново</small></div>
-        <span class="switch"><input type="checkbox" id="imp-replace" ${replace ? 'checked' : ''}><span></span></span></label>
-      <div class="save-bar"><button class="btn block big" id="imp-go">Перенести в панель</button></div>`;
-  };
-
-  ta.addEventListener('input', () => {
-    ta.style.height = 'auto';
-    ta.style.height = Math.max(200, ta.scrollHeight + 4) + 'px';
-    parsed = parseNotes(ta.value);
-    renderPreview();
   });
-
-  $('#view').onclick = async (e) => {
-    const flip = e.target.closest('[data-flip]');
-    if (flip) {
-      const [si, ri] = flip.dataset.flip.split(':').map(Number);
-      const r = parsed[si].runs[ri];
-      r.type = r.type === 'debt' ? 'package' : 'debt';
-      r.guessed = false;
-      return renderPreview();
-    }
-    if (e.target.closest('#imp-go')) {
-      const btn = $('#imp-go');
-      btn.disabled = true;
-      try {
-        const r = await api('/import-payments', { method: 'POST', body: { students: parsed, replace: $('#imp-replace').checked } });
-        toast(`Перенесено: оплат ${r.packages}, отмеченных уроков ${r.marks}, долгов ${r.debts}${r.created ? `, новых учеников ${r.created}` : ''}`);
-        location.hash = '#/payments';
-      } catch (err) {
-        if (!(err instanceof AuthError)) toast(err.message);
-        btn.disabled = false;
-      }
-    }
-  };
 }
 
 // ───────── Разговор ─────────
@@ -1988,6 +1891,12 @@ async function pageSettings() {
         <label class="switch"><input type="checkbox" data-theme-switch ${isDark() ? 'checked' : ''}><span></span></label></div>
     </div>
 
+    <div class="section-title">Оплаты</div>
+    <div class="card">
+      <p style="margin:0 0 10px" class="small">Стереть все оплаты и отметки (например, тестовые) и начать с чистого листа. Расписание и ученики останутся.</p>
+      <button class="btn danger block" data-action="wipe">Стереть все оплаты</button>
+    </div>
+
     <div class="section-title">Практика с ботом</div>
     <a class="card row" href="#/topics" style="min-height:0">
       <div class="row-main"><div class="row-title">📚 Темы для практики</div><div class="row-sub">Сценарии и слова для разговоров с ботом</div></div>
@@ -2056,6 +1965,10 @@ async function pageSettings() {
       } else if (a === 'install' && installPrompt) {
         installPrompt.prompt();
         installPrompt = null;
+      } else if (a === 'wipe') {
+        if (!confirm('Стереть ВСЕ оплаты и отметки? Это нельзя отменить. Расписание и ученики останутся.')) return;
+        await api('/wipe-payments', { method: 'POST' });
+        toast('Все оплаты стёрты');
       } else if (a === 'logout') {
         await api('/logout', { method: 'POST' });
         renderLogin();
