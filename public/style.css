@@ -570,3 +570,12 @@ s.struck, .struck { text-decoration: line-through; text-decoration-thickness: 2p
 /* В нейтральной теме кнопки без цветного свечения — спокойнее */
 :root:not([data-theme]):not([data-light]) .btn, :root:not([data-theme]):not([data-light]) .fab { box-shadow: var(--shadow) !important; }
 :root:not([data-theme]):not([data-light]) .tabbar a.on svg { filter: none; }
+
+/* Оплата отменённого урока */
+.cancel-pay { margin-top: 12px; display: grid; gap: 6px; }
+.cancel-pay .segmented button { font-size: 13px; }
+.pay-chip.mini { font-size: 11px; padding: 2px 7px; vertical-align: 2px; text-decoration: none; }
+.pay-chip.soft-bad { background: var(--red-soft); color: var(--red); }
+.row.sched.cancelled-row.unpaid .row-title { color: var(--text); }
+.cancel-mini { width: 100%; margin-top: 10px; display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; font: inherit; color: inherit; text-align: left; cursor: pointer; }

@@ -1338,6 +1338,18 @@ const PAY_CHIP = {
   future: '',
 };
 const isActive = (it) => it.kind === 'lesson' && !it.cancelled;
+// Отменённый урок, за который платят: оплачен / должен / без оплаты
+const isChargedCancel = (it) => it.kind === 'lesson' && it.cancelled && (it.pay === 'paid' || it.charge);
+const cancelPayText = (it) =>
+  it.pay === 'paid' ? '<span class="green-text">✓ оплачено</span>'
+  : it.pay === 'package' || it.pay === 'prepaid' ? '<span class="green-text">✓ оплачено (из пакета)</span>'
+  : it.pay === 'unpaid' ? '<span class="red-text">не оплачено</span>'
+  : it.charge ? 'должен(на) оплатить' : 'без оплаты, час свободен';
+const cancelChip = (it) =>
+  it.pay === 'paid' || it.pay === 'package' || it.pay === 'prepaid' ? '<span class="pay-chip ok">✓ оплачено</span>'
+  : it.pay === 'unpaid' ? '<span class="pay-chip bad">не оплачено</span>'
+  : it.charge ? '<span class="pay-chip soft-bad">должен(на)</span>' : '';
+const debtDates = (s) => s.debt_dates.map((t) => shortDate(t) + ((s.debt_cancel || []).includes(t) ? ' (отмена)' : '')).join(', ');
 
 /** Записать ученика в свободный час (одно поле — имя). */
 function openSimpleFree(d, it) {
@@ -1384,11 +1396,21 @@ function openSimpleLesson(d, it, group) {
   const { el, close } = sheet(
     `${DAY_NAMES[it.day]}, ${it.start}`,
     `<div class="lesson-head"><b class="${cancelled ? 'struck' : ''}">${esc(it.name)}</b><span class="muted">${money(it.price)}</span></div>
-    ${cancelled ? '<p class="muted" style="margin:4px 0 0">Отменил(а) — час свободен</p>' : payLine ? `<p style="margin:4px 0 0">${payLine}</p>` : ''}
+    ${cancelled ? `<p class="muted" style="margin:4px 0 0">Отменил(а) · ${cancelPayText(it)}</p>` : payLine ? `<p style="margin:4px 0 0">${payLine}</p>` : ''}
+    ${cancelled ? `<div class="cancel-pay">
+        <span class="small muted">Оплата за отменённый урок</span>
+        <div class="segmented">
+          <button data-a="c-paid" class="${it.pay === 'paid' ? 'on' : ''}">✓ Оплатил(а)</button>
+          <button data-a="c-debt" class="${it.charge && it.pay !== 'paid' ? 'on' : ''}">Должен(на)</button>
+          <button data-a="c-free" class="${!it.charge && it.pay !== 'paid' ? 'on' : ''}">Без оплаты</button>
+        </div></div>` : ''}
+    ${!cancelled ? group.filter((g) => g !== it && g.kind === 'lesson' && g.cancelled).map((g) => `
+      <button class="row cancel-mini" data-a="open-gone" data-line="${g.line}">
+        <span><s class="struck">${esc(g.name)}</s> <span class="small muted">отменил(а)</span></span>${cancelChip(g) || '<span class="small muted">без оплаты ›</span>'}</button>`).join('') : ''}
     <div class="big-actions">
       ${
         cancelled
-          ? `<button class="btn big block" data-a="other">＋ Записать другого</button>
+          ? `${group.some((g) => g !== it && isActive(g)) ? '' : `<button class="btn big block" data-a="other">＋ Записать другого</button>`}
              <button class="btn ghost big block" data-a="restore">↩ Вернуть урок</button>`
           : `${it.pay === 'paid'
               ? `<button class="btn ghost big block" data-a="unpay">Снять оплату</button>`
@@ -1404,7 +1426,21 @@ function openSimpleLesson(d, it, group) {
     const a = e.target.closest('[data-a]')?.dataset.a;
     if (!a) return;
     try {
-      if (a === 'pay' || a === 'unpay') {
+      if (a === 'c-paid' || a === 'c-debt' || a === 'c-free') {
+        if (!it.student_id || !it.starts_at) throw new Error('Не нашёл урок — обнови страницу');
+        const body = { student_id: it.student_id, starts_at: it.starts_at };
+        if (a === 'c-paid') Object.assign(body, { paid: true });
+        if (a === 'c-debt') Object.assign(body, { charge: true, paid: false });
+        if (a === 'c-free') Object.assign(body, { charge: false });
+        await api('/lesson-pay', { method: 'POST', body });
+        close();
+        toast(a === 'c-paid' ? `✓ ${it.name} — отмена оплачена` : a === 'c-debt' ? `${it.name} — должен(на) за отмену` : `${it.name} — отмена без оплаты`);
+        render();
+      } else if (a === 'open-gone') {
+        const g = d.items.find((x) => x.line === Number(e.target.closest('[data-line]').dataset.line));
+        close();
+        openSimpleLesson(d, g, group);
+      } else if (a === 'pay' || a === 'unpay') {
         if (!it.student_id || !it.starts_at) throw new Error('Не нашёл урок — обнови страницу');
         await api('/lesson-pay', { method: 'POST', body: { student_id: it.student_id, starts_at: it.starts_at, paid: a === 'pay' } });
         close();
@@ -1491,14 +1527,15 @@ async function pageSchedule(week) {
   }
 
   // Итог недели: кто оплатил, кто нет (только прошедшие уроки)
-  const held = d.items.filter((it) => isActive(it) && it.starts_at && it.starts_at <= nowMs);
+  const held = d.items.filter((it) => (isActive(it) || isChargedCancel(it)) && it.starts_at && it.starts_at <= nowMs);
   const paid = held.filter((it) => it.pay === 'paid' || it.pay === 'package');
   const unpaid = held.filter((it) => it.pay === 'unpaid');
   const byName = new Map();
   for (const it of unpaid) byName.set(it.name, (byName.get(it.name) ?? 0) + 1);
   if (held.length) {
+    const cc = held.filter((it) => it.cancelled).length;
     html += `<div class="card week-sum ${unpaid.length ? 'has-debt' : ''}">
-      <div class="ws-row"><b>Итог недели</b><span class="small muted">прошло уроков: ${held.length}</span></div>
+      <div class="ws-row"><b>Итог недели</b><span class="small muted">прошло уроков: ${held.length}${cc ? ` (платных отмен: ${cc})` : ''}</span></div>
       <div class="ws-row"><span class="green-text"><b>✓ оплатили: ${paid.length}</b></span><span class="${unpaid.length ? 'red-text' : 'muted'}"><b>✗ не оплатили: ${unpaid.length}</b></span></div>
       ${unpaid.length ? `<div class="ws-names">${[...byName].map(([n, c]) => `<span class="badge red">${esc(n)}${c > 1 ? ` ×${c}` : ''}</span>`).join('')}</div>` : ''}
     </div>`;
@@ -1527,12 +1564,13 @@ async function pageSchedule(week) {
       const active = lessons.find(isActive);
       const gone = lessons.filter((x) => !isActive(x));
       const main = active ?? gone[gone.length - 1];
-      const names = `${gone.map((x) => `<s class="struck">${esc(x.name)}</s>`).join(' ')}${active ? `${gone.length ? ' <span class="muted">→</span> ' : ''}${esc(active.name)}` : ''}`;
-      const cls = !active ? 'cancelled-row' : active.pay === 'unpaid' ? 'unpaid' : '';
+      const names = `${gone.map((x) => `<s class="struck">${esc(x.name)}</s>${cancelChip(x) ? ` ${cancelChip(x).replace('pay-chip', 'pay-chip mini')}` : ''}`).join(' ')}${active ? `${gone.length ? ' <span class="muted">→</span> ' : ''}${esc(active.name)}` : ''}`;
+      const cls = !active ? (gone.some((x) => x.pay === 'unpaid') ? 'cancelled-row unpaid' : 'cancelled-row') : active.pay === 'unpaid' ? 'unpaid' : '';
       return `<div class="row sched ${cls}" data-line="${main.line}">
         <div class="sched-time"><b>${start}</b><span>${main.end}</span></div>
-        <div class="row-main"><div class="row-title">${names}</div><div class="row-sub">${active ? money(active.price) : 'отменил(а) · свободно'}</div></div>
+        <div class="row-main"><div class="row-title">${names}</div><div class="row-sub">${active ? money(active.price) : `отменил(а) · ${isChargedCancel(main) ? money(main.price) : 'свободно'}`}</div></div>
         <div class="row-end">${active ? PAY_CHIP[active.pay] ?? '' : ''}</div></div>`;
+      // (у отменённого без замены чип уже в имени)
     });
     const sum = items.filter(isActive).reduce((a, it) => a + it.price, 0);
     html += `<div class="section-title day ${isToday ? 'today' : ''}"><span>${day.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' })}${isToday ? ' · сегодня' : ''}</span>
@@ -1780,7 +1818,7 @@ async function pagePayments() {
             .map(
               (s) => `<div class="row debt-row" data-sid="${s.id}">
               <div class="row-main"><div class="row-title">${esc(s.name)} <span class="red-text">— ${lessonsWord(s.debt_count)}</span></div>
-                <div class="row-sub">${s.debt_dates.map((t) => shortDate(t)).join(', ')}</div></div>
+                <div class="row-sub">${debtDates(s)}</div></div>
               <div class="row-end"><b class="red-text">${money(s.debt_sum)}</b></div></div>`,
             )
             .join('')}</div>`
@@ -1810,7 +1848,7 @@ async function pagePayments() {
 function openStudentPay(s) {
   const { el, close } = sheet(
     s.name,
-    `${s.debt_count ? `<p class="red-text" style="margin-top:0"><b>Не оплачено ${lessonsWord(s.debt_count)} · ${money(s.debt_sum)}</b><br><span class="small">${s.debt_dates.map((t) => shortDate(t)).join(', ')}</span></p>` : ''}
+    `${s.debt_count ? `<p class="red-text" style="margin-top:0"><b>Не оплачено ${lessonsWord(s.debt_count)} · ${money(s.debt_sum)}</b><br><span class="small">${debtDates(s)}</span></p>` : ''}
     ${s.prepaid ? `<p class="green-text" style="margin-top:0"><b>Наперёд ${lessonsWord(s.prepaid)}</b></p>` : ''}
     <div class="big-actions">
       ${s.debt_count ? `<button class="btn big block pay-btn" data-a="all">✓ Оплатил(а) весь долг · ${lessonsWord(s.debt_count)}</button>` : ''}

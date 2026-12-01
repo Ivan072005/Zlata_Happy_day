@@ -13,6 +13,7 @@ export interface StudentLedger {
   debt_count: number;
   debt_sum: number;
   debt_dates: number[];
+  debt_cancel: number[]; // из них — отменённые, но платные уроки
   prepaid: number; // уроков наперёд (после закрытия прошедших)
   price: number;
 }
@@ -25,6 +26,8 @@ export async function migrateLedger(env: Env) {
   } catch {
     // колонка уже есть
   }
+  // Отменённые уроки, за которые всё равно платят (поздняя отмена)
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS cancel_charges (class_key TEXT PRIMARY KEY, created_at INTEGER NOT NULL)').run();
 }
 
 /** Посчитать статус оплаты каждого урока и сводку по ученикам. */
@@ -34,14 +37,26 @@ export async function ledger(env: Env, opts: { studentIds?: number[] } = {}) {
   for (let i = 0; i <= 4; i++) await ensureWeek(env, addWeeks(weekKeyOf(t), i));
   const filter = opts.studentIds?.length ? ` AND student_id IN (${opts.studentIds.map(() => '?').join(',')})` : '';
   const args = opts.studentIds ?? [];
-  const [classes, pays] = await Promise.all([
-    env.DB.prepare(`SELECT student_id, starts_at, price FROM classes WHERE status = 'planned'${filter} ORDER BY starts_at, id`)
+  const [classes, pays, charges] = await Promise.all([
+    env.DB.prepare(`SELECT student_id, starts_at, price, status FROM classes WHERE status IN ('planned', 'cancelled')${filter} ORDER BY starts_at, id`)
       .bind(...args)
-      .all<{ student_id: number; starts_at: number; price: number }>(),
+      .all<{ student_id: number; starts_at: number; price: number; status: string }>(),
     env.DB.prepare(`SELECT id, student_id, lessons, lesson_price, class_key FROM payments WHERE 1 = 1${filter}`)
       .bind(...args)
       .all<{ id: number; student_id: number; lessons: number | null; lesson_price: number | null; class_key: string | null }>(),
+    env.DB.prepare('SELECT class_key FROM cancel_charges').all<{ class_key: string }>(),
   ]);
+  // Отменённый урок считается, только если за него заплатили или отметили «должен оплатить»
+  const charged = new Set(charges.results.map((c) => c.class_key));
+  const paidKeys = new Set(pays.results.map((p) => p.class_key).filter(Boolean));
+  const cancelledKeys = new Set<string>();
+  classes.results = classes.results.filter((c) => {
+    if (c.status === 'planned') return true;
+    const k = classKey(c.student_id, c.starts_at);
+    if (!charged.has(k) && !paidKeys.has(k)) return false;
+    cancelledKeys.add(k);
+    return true;
+  });
 
   // «Очистить оплаты» = начать учёт с этого момента: уроки до него не считаются ни долгом, ни оплатой
   const from = await env.DB.prepare("SELECT value FROM settings WHERE key = 'pay_from'").first<{ value: string | null }>();
@@ -61,7 +76,7 @@ export async function ledger(env: Env, opts: { studentIds?: number[] } = {}) {
   const status = new Map<string, { pay: LessonPay; payment_id: number | null }>();
   const per = new Map<number, StudentLedger>();
   const get = (sid: number) => {
-    if (!per.has(sid)) per.set(sid, { student_id: sid, debt_count: 0, debt_sum: 0, debt_dates: [], prepaid: 0, price: lastPrice.get(sid) ?? 0 });
+    if (!per.has(sid)) per.set(sid, { student_id: sid, debt_count: 0, debt_sum: 0, debt_dates: [], debt_cancel: [], prepaid: 0, price: lastPrice.get(sid) ?? 0 });
     return per.get(sid)!;
   };
   // 1) прошедшие уроки
@@ -78,6 +93,7 @@ export async function ledger(env: Env, opts: { studentIds?: number[] } = {}) {
       s.debt_count++;
       s.debt_sum += c.price;
       s.debt_dates.push(c.starts_at);
+      if (cancelledKeys.has(k)) s.debt_cancel.push(c.starts_at);
     }
   }
   // 2) наперёд = что осталось в пакетах; будущие уроки, которые оно покроет
@@ -86,6 +102,7 @@ export async function ledger(env: Env, opts: { studentIds?: number[] } = {}) {
   const futurePrice = new Map<number, number>();
   const heldPrice = new Map<number, number>();
   for (const c of classes.results) {
+    if (cancelledKeys.has(classKey(c.student_id, c.starts_at))) continue; // цена — по настоящим урокам
     if (c.starts_at > t) { if (!futurePrice.has(c.student_id)) futurePrice.set(c.student_id, c.price); }
     else heldPrice.set(c.student_id, c.price);
   }
@@ -101,5 +118,5 @@ export async function ledger(env: Env, opts: { studentIds?: number[] } = {}) {
     } else status.set(k, { pay: 'future', payment_id: null });
   }
   for (const s of per.values()) s.price = futurePrice.get(s.student_id) ?? heldPrice.get(s.student_id) ?? s.price;
-  return { status, students: per };
+  return { status, students: per, charged };
 }

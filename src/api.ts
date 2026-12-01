@@ -298,6 +298,7 @@ route('GET', '/students/:id', async (env, _req, [id]) => {
       debt_count: lgS?.debt_count ?? 0,
       debt_sum: lgS?.debt_sum ?? 0,
       debt_dates: lgS?.debt_dates ?? [],
+      debt_cancel: lgS?.debt_cancel ?? [],
       price: lgS?.price || price,
       classes: classes.results,
       payments: (payments.results as any[]).filter((p) => !p.class_key),
@@ -358,6 +359,7 @@ async function deleteStudents(env: Env, ids: number[]) {
       env.DB.prepare(`DELETE FROM ${t} WHERE student_id IN (${fph})`).bind(...found),
     ),
   );
+  for (const id of found) await env.DB.prepare("DELETE FROM cancel_charges WHERE class_key LIKE ? || '|%'").bind(id).run();
   // Убрать из графиков раньше, чем удалить учеников (иначе пересборка создаст их заново)
   await env.DB.prepare(`DELETE FROM students WHERE id IN (${fph})`).bind(...found).run();
   const others = await env.DB.prepare('SELECT name FROM students').all<{ name: string }>();
@@ -535,7 +537,15 @@ route('GET', '/week', async (env, req) => {
         if (it.kind !== 'lesson' || !it.name) return it;
         const c = byKey.get(`${norm(it.name)}|${slotMs(week, it.day, it.start)}`);
         const st = c ? lg.status.get(classKey(c.student_id, c.starts_at)) : null;
-        return { ...it, class_id: c?.id ?? null, student_id: c?.student_id ?? null, starts_at: c?.starts_at ?? null, pay: st?.pay ?? null };
+        const k = c ? classKey(c.student_id, c.starts_at) : '';
+        return {
+          ...it,
+          class_id: c?.id ?? null,
+          student_id: c?.student_id ?? null,
+          starts_at: c?.starts_at ?? null,
+          pay: st?.pay ?? null,
+          charge: !!(c && lg.charged.has(k)), // отменён, но платный
+        };
       })
     : [];
   const planned = results.filter((c) => c.status === 'planned');
@@ -591,6 +601,7 @@ route('GET', '/payments-board', async (env) => {
       debt_count: x?.debt_count ?? 0,
       debt_sum: x?.debt_sum ?? 0,
       debt_dates: x?.debt_dates ?? [],
+      debt_cancel: x?.debt_cancel ?? [],
       prepaid: x?.prepaid ?? 0,
       packages: pays.results.filter((p) => p.student_id === st.id),
     };
@@ -603,11 +614,19 @@ route('POST', '/lesson-pay', async (env, _req, _p, body) => {
   const sid = int(body.student_id, 1, 1e9);
   const startsAt = int(body.starts_at, 0, 1e14);
   const key = classKey(sid, startsAt);
+  // Отменённый урок: charge = true → «должен оплатить», false → «без оплаты» (снимает и оплату)
+  if (typeof body.charge === 'boolean') {
+    await env.DB.prepare(body.charge ? 'INSERT OR IGNORE INTO cancel_charges (class_key, created_at) VALUES (?, ?)' : 'DELETE FROM cancel_charges WHERE class_key = ?')
+      .bind(...(body.charge ? [key, Date.now()] : [key]))
+      .run();
+    if (!body.charge) await env.DB.prepare('DELETE FROM payments WHERE class_key = ?').bind(key).run();
+    if (body.paid === undefined) return json({ ok: true });
+  }
   if (body.paid === false) {
     await env.DB.prepare('DELETE FROM payments WHERE class_key = ?').bind(key).run();
     return json({ ok: true });
   }
-  const c = await env.DB.prepare("SELECT price FROM classes WHERE student_id = ? AND starts_at = ? AND status = 'planned'").bind(sid, startsAt).first<{ price: number }>();
+  const c = await env.DB.prepare("SELECT price FROM classes WHERE student_id = ? AND starts_at = ? AND status IN ('planned', 'cancelled')").bind(sid, startsAt).first<{ price: number }>();
   if (!c) throw new HttpError(404, 'Урок не найден');
   const exists = await env.DB.prepare('SELECT id FROM payments WHERE class_key = ?').bind(key).first();
   if (!exists) {
@@ -624,6 +643,7 @@ route('POST', '/wipe-payments', async (env) => {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM payments'),
     env.DB.prepare('DELETE FROM lesson_marks'),
+    env.DB.prepare('DELETE FROM cancel_charges'),
     env.DB.prepare("INSERT INTO settings (key, value) VALUES ('pay_from', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(String(Date.now())),
   ]);
   return json({ ok: true });

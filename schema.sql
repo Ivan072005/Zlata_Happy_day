@@ -156,3 +156,9 @@ SELECT * FROM (VALUES
   ('Shopping', 'You are a shop assistant in a clothes store. The student wants to buy something, try it on, ask about sizes, prices and returns.', 'size, fitting room, discount, receipt, refund', 0),
   ('At the doctor', 'You are a family doctor. The student is a patient who does not feel well. Ask about symptoms and give simple advice.', 'symptoms, headache, sore throat, prescription, appointment', 0)
 ) WHERE NOT EXISTS (SELECT 1 FROM topics);
+
+-- Отменённые уроки, за которые всё равно платят («должен оплатить»)
+CREATE TABLE IF NOT EXISTS cancel_charges (
+  class_key TEXT PRIMARY KEY,                  -- «ученик|время урока»
+  created_at INTEGER NOT NULL
+);
