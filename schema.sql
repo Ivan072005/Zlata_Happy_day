@@ -162,3 +162,12 @@ CREATE TABLE IF NOT EXISTS cancel_charges (
   class_key TEXT PRIMARY KEY,                  -- «ученик|время урока»
   created_at INTEGER NOT NULL
 );
+
+-- Уроки из бумажных заметок, которых нет в панели (были до неё)
+CREATE TABLE IF NOT EXISTS past_lessons (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  price INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);

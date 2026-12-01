@@ -5,7 +5,7 @@ import { allocate, balance, ensureWeek, getTemplate, getWeek, norm, parse, remov
 import { absorbDebts, migrateMarks, paymentWithFreeSlot, studentPrice, summary, SUMMARY_SQL } from './marks';
 import { classKey, ledger, migrateLedger } from './ledger';
 import { tg } from './telegram';
-import { addWeeks, endOfKyivDay, isWeekKey, slotMs, weekKeyOf, weekRange } from './time';
+import { addWeeks, endOfKyivDay, isWeekKey, kyivToMs, slotMs, weekKeyOf, weekRange } from './time';
 import { LEVELS, type Env, type Lesson, type Student } from './types';
 
 class HttpError extends Error {
@@ -357,7 +357,7 @@ async function deleteStudents(env: Env, ids: number[]) {
   const found = results.map((r) => r.id);
   const fph = found.map(() => '?').join(',');
   await env.DB.batch(
-    ['messages', 'sessions', 'lessons', 'classes', 'payments', 'lesson_marks'].map((t) =>
+    ['messages', 'sessions', 'lessons', 'classes', 'payments', 'lesson_marks', 'past_lessons'].map((t) =>
       env.DB.prepare(`DELETE FROM ${t} WHERE student_id IN (${fph})`).bind(...found),
     ),
   );
@@ -643,6 +643,84 @@ route('POST', '/lesson-pay', async (env, _req, _p, body) => {
   return json({ ok: true });
 });
 
+/**
+ * Перенос из бумажных заметок: «оплачено N уроков, прошли такие-то даты» и «долг за такие-то даты».
+ * Даты, которые уже есть в панели (урок в расписании), не дублируются — их закроет пакет.
+ */
+route('POST', '/import-notes', async (env, _req, _p, body) => {
+  const items = Array.isArray(body.items) ? body.items.slice(0, 200) : [];
+  const now = Date.now();
+  const out: { name: string; lessons: number; past: number; in_panel: number }[] = [];
+  const isoOk = (s: unknown): s is string => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+  for (const it of items) {
+    let sid = it.student_id ? int(it.student_id, 1, 1e9) : 0;
+    const name = str(it.name, 80);
+    if (!sid) {
+      if (!name) continue;
+      const ex = await env.DB.prepare('SELECT id FROM students WHERE name = ?').bind(name).first<{ id: number }>();
+      sid = ex?.id ?? Number((await env.DB.prepare("INSERT INTO students (name, level, created_at) VALUES (?, 'B1', ?)").bind(name, now).run()).meta.last_row_id);
+    }
+    const price = it.price ? int(it.price, 0, 1e6) : 0;
+    const lessons = it.lessons ? int(it.lessons, 0, 500) : 0;
+    const used: string[] = (Array.isArray(it.used) ? it.used : []).filter(isoOk).slice(0, 300);
+    const debts: string[] = (Array.isArray(it.debts) ? it.debts : []).filter(isoOk).slice(0, 300);
+    let pastN = 0, inPanel = 0;
+    const taken = new Set<number>();
+    const place = async (iso: string, closeDirect: boolean, n: number) => {
+      const [y, m, d] = iso.split('-').map(Number);
+      const from = kyivToMs(y, m, d), to = kyivToMs(y, m, d + 1);
+      const { results } = await env.DB.prepare(
+        "SELECT starts_at FROM classes WHERE student_id = ? AND starts_at >= ? AND starts_at < ? AND status IN ('planned', 'cancelled') ORDER BY starts_at",
+      ).bind(sid, from, to).all<{ starts_at: number }>();
+      const c = results.find((r) => !taken.has(r.starts_at));
+      if (c) {
+        // урок уже есть в панели: по заметкам он из пакета — убрать отдельную отметку «✓ Оплатил(а)»
+        taken.add(c.starts_at);
+        if (closeDirect) await env.DB.prepare('DELETE FROM payments WHERE class_key = ?').bind(classKey(sid, c.starts_at)).run();
+        inPanel++;
+        return;
+      }
+      await env.DB.prepare('INSERT INTO past_lessons (student_id, at, price, created_at) VALUES (?, ?, ?, ?)')
+        .bind(sid, kyivToMs(y, m, d, 12, n), price, now)
+        .run();
+      pastN++;
+    };
+    let n = 0;
+    for (const iso of used) await place(iso, lessons > 0, n++);
+    for (const iso of debts) await place(iso, false, n++);
+    // «✓ Оплатил(а)» на уроках в расписании — по заметкам это уроки из пакета: пусть их закроет пакет
+    if (lessons > 0 && it.absorb !== false) {
+      const { results } = await env.DB.prepare('SELECT class_key FROM payments WHERE student_id = ? AND class_key IS NOT NULL').bind(sid).all<{ class_key: string }>();
+      for (const r of results) {
+        const startsAt = Number(r.class_key.split('|')[1]);
+        const c = await env.DB.prepare('SELECT status FROM classes WHERE student_id = ? AND starts_at = ?').bind(sid, startsAt).first<{ status: string }>();
+        if (!c) continue;
+        if (c.status === 'cancelled') await env.DB.prepare('INSERT OR IGNORE INTO cancel_charges (class_key, created_at) VALUES (?, ?)').bind(r.class_key, now).run();
+        await env.DB.prepare('DELETE FROM payments WHERE class_key = ?').bind(r.class_key).run();
+      }
+    }
+    if (lessons > 0) {
+      const first = used.length ? used.slice().sort()[0] : null;
+      const paidAt = first ? (([y, m, d]) => kyivToMs(y, m, d, 9))(first.split('-').map(Number)) : now;
+      await env.DB.prepare('INSERT INTO payments (student_id, amount, lessons, lesson_price, note, paid_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .bind(sid, lessons * price || lessons, lessons, price || null, 'из заметок', paidAt, now)
+        .run();
+    }
+    out.push({ name: name ?? String(sid), lessons, past: pastN, in_panel: inPanel });
+  }
+  return json({ ok: true, items: out });
+});
+
+/** Убрать перенесённое из заметок у ученика. */
+route('POST', '/import-notes/undo', async (env, _req, _p, body) => {
+  const sid = int(body.student_id, 1, 1e9);
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM past_lessons WHERE student_id = ?').bind(sid),
+    env.DB.prepare("DELETE FROM payments WHERE student_id = ? AND note = 'из заметок'").bind(sid),
+  ]);
+  return json({ ok: true });
+});
+
 /** Стереть все оплаты и отметки (график и ученики остаются). */
 route('POST', '/wipe-payments', async (env) => {
   // Стереть оплаты и начать учёт с этого момента — иначе все прошедшие уроки снова стали бы «не оплачено»
@@ -650,6 +728,7 @@ route('POST', '/wipe-payments', async (env) => {
     env.DB.prepare('DELETE FROM payments'),
     env.DB.prepare('DELETE FROM lesson_marks'),
     env.DB.prepare('DELETE FROM cancel_charges'),
+    env.DB.prepare('DELETE FROM past_lessons'),
     env.DB.prepare("INSERT INTO settings (key, value) VALUES ('pay_from', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(String(Date.now())),
   ]);
   return json({ ok: true });

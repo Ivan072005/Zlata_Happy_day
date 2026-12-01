@@ -37,6 +37,10 @@ export async function migrateLedger(env: Env) {
   } catch {
     // колонка уже есть
   }
+  // Уроки из бумажных заметок, которых нет в панели (были до неё): прошли, их закрывает пакет или они — долг
+  await env.DB.prepare(
+    'CREATE TABLE IF NOT EXISTS past_lessons (id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER NOT NULL, at INTEGER NOT NULL, price INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)',
+  ).run();
   // Отменённые уроки, за которые всё равно платят (поздняя отмена)
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS cancel_charges (class_key TEXT PRIMARY KEY, created_at INTEGER NOT NULL)').run();
 }
@@ -57,6 +61,9 @@ export async function ledger(env: Env, opts: { studentIds?: number[] } = {}) {
       .all<{ id: number; student_id: number; amount: number; lessons: number | null; lesson_price: number | null; class_key: string | null; paid_at: number }>(),
     env.DB.prepare('SELECT class_key FROM cancel_charges').all<{ class_key: string }>(),
   ]);
+  const past = await env.DB.prepare(`SELECT id, student_id, at, price FROM past_lessons WHERE 1 = 1${filter} ORDER BY at, id`)
+    .bind(...args)
+    .all<{ id: number; student_id: number; at: number; price: number }>();
   // Отменённый урок считается, только если за него заплатили или отметили «должен оплатить»
   const charged = new Set(charges.results.map((c) => c.class_key));
   const paidKeys = new Set(pays.results.map((p) => p.class_key).filter(Boolean));
@@ -73,6 +80,9 @@ export async function ledger(env: Env, opts: { studentIds?: number[] } = {}) {
   const from = await env.DB.prepare("SELECT value FROM settings WHERE key = 'pay_from'").first<{ value: string | null }>();
   const payFrom = Number(from?.value ?? 0) || 0;
   if (payFrom) classes.results = classes.results.filter((c) => c.starts_at >= payFrom);
+  // уроки из заметок — как прошедшие уроки (ключ уникальный, в недели они не попадают)
+  for (const x of past.results) classes.results.push({ student_id: x.student_id, starts_at: x.at, price: x.price, status: 'planned', past_id: x.id } as any);
+  classes.results.sort((a, b) => a.starts_at - b.starts_at);
   const classKeys = new Set(classes.results.map((c) => classKey(c.student_id, c.starts_at)));
   const direct = new Map<string, number>(); // ключ урока → id оплаты
   const packsOf = new Map<number, Pack[]>(); // ученик → пакеты по порядку оплаты

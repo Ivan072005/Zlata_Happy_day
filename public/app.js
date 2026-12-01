@@ -214,6 +214,7 @@ const routes = [
   [/^#\/sessions\/(\d+)$/, pageSession, 'students'],
   [/^#\/topics$/, pageTopics, 'settings'],
   [/^#\/payments$/, pagePayments, 'payments'],
+  [/^#\/import-notes$/, pageImportNotes, 'payments'],
   [/^#\/settings$/, pageSettings, 'settings'],
 ];
 
@@ -1932,6 +1933,7 @@ async function pagePayments() {
     <div class="card pay-top ${total ? 'has-debt' : ''}">
       ${total ? `<b class="red-text">Не оплачено ${money(total)}</b><span class="small muted">${debtors} ${debtors === 1 ? 'ученик' : debtors < 5 ? 'ученика' : 'учеников'}</span>` : '<b class="green-text">🎉 Долгов нет</b>'}
     </div>
+    <a class="btn ghost block" href="#/import-notes" style="margin-top:10px">📒 Перенести оплаты из заметок</a>
     ${shown.length ? shown.map(packCard).join('') : '<div class="card empty"><div class="emoji">💳</div>Пока нет оплат.<br>«＋ Оплата» внизу — записать, сколько уроков оплачено.</div>'}
     <p class="small muted" style="text-align:center;margin-top:18px">● закрашено — урок прошёл (дата) · ○ — оплачен, ещё впереди<br>
       <span class="red-text">красный</span> — урок прошёл, а оплаты нет (долг)</p>`;
@@ -1974,6 +1976,121 @@ function packCard(s) {
     <div class="pk-head"><b>${esc(s.name)}</b>${right}</div>${body}</div>`;
 }
 
+// ───────── Перенос оплат из бумажных заметок ─────────
+// «Вероника / ✓ 1 - 17.10 / … / ◦ 8» → пакет на N уроков, прошедшие даты; «Долг: 1 - 17.11» → долг.
+
+/** Разобрать заметки об оплатах. */
+function parsePayNotes(text) {
+  const out = [];
+  let cur = null;
+  let debtMode = false;
+  const today = new Date();
+  const iso = (d, m, y) => {
+    let yy = y ? (y.length === 2 ? 2000 + Number(y) : Number(y)) : today.getFullYear();
+    if (!y && new Date(yy, m - 1, d) > today) yy--; // дата из будущего — значит прошлый год
+    return `${yy}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  };
+  for (const raw of String(text).split(/\r?\n/)) {
+    const s = raw.replace(/\s+/g, ' ').trim();
+    if (!s || /^оплаты:?$/i.test(s)) continue;
+    const done = /^[✓✔☑✅]/.test(s);
+    const empty = /^[◦○◯⚪⭕]/.test(s);
+    const body = s.replace(/^[✓✔☑✅◦○◯⚪⭕]\s*/, '');
+    const m = body.match(/^(\d{1,3})(?:\s*[-–—]\s*(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?)?(?:\s*\(.*\))?\s*$/);
+    if (m) {
+      if (!cur) continue;
+      const date = m[2] ? iso(Number(m[2]), Number(m[3]), m[4]) : null;
+      if (done || (empty && !debtMode)) {
+        cur.lessons++;
+        if (done && date) cur.used.push(date);
+      } else if (date) cur.debts.push(date);
+      continue;
+    }
+    if (/долг/i.test(s)) {
+      debtMode = true;
+      continue;
+    }
+    cur = { name: s.replace(/[:：]+$/, '').trim(), lessons: 0, used: [], debts: [] };
+    debtMode = false;
+    out.push(cur);
+  }
+  return out.filter((x) => x.lessons || x.debts.length);
+}
+
+async function pageImportNotes() {
+  setHeader({ title: 'Из заметок', back: '#/payments' });
+  const [{ students }, board] = await Promise.all([api('/students'), api('/payments-board')]);
+  const list = students.filter((s) => !s.archived).sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  const priceOfSt = (id) => board.students.find((x) => x.id === id)?.price || 0;
+  $('#view').innerHTML = `
+    <div class="card small">Вставь оплаты из заметок как есть:
+      <pre class="muted" style="margin:6px 0 0;white-space:pre-wrap">Вероника
+ ✓ 1 - 17.10
+ ✓ 2 - 24.10
+ ◦ 3
+Дарья
+Долг:
+1 - 17.11</pre>
+      ✓ — прошедший оплаченный урок, ◦ — оплачен, ещё впереди, даты без ✓ после «Долг» — долг.</div>
+    <textarea class="input tpl" id="notes" spellcheck="false" style="min-height:220px" placeholder="Вставь сюда"></textarea>
+    <button class="btn block big mt" id="parse">Разобрать</button>
+    <div id="pv"></div>`;
+  const shortD = (s) => s.slice(8, 10) + '.' + s.slice(5, 7);
+  const matchId = (name) => {
+    const b = baseName(name);
+    const exact = list.find((s) => s.name === name) ?? list.find((s) => baseName(s.name) === b && list.filter((x) => baseName(x.name) === b).length === 1);
+    return exact?.id ?? '';
+  };
+  let parsed = [];
+  $('#parse').onclick = () => {
+    parsed = parsePayNotes($('#notes').value);
+    if (!parsed.length) return toast('Не нашёл ни одного ученика с оплатами');
+    $('#pv').innerHTML = `<div class="section-title">Что получится</div>
+      ${parsed
+        .map((x, i) => {
+          const id = matchId(x.name);
+          const left = x.lessons - x.used.length;
+          return `<div class="card pack-card" data-i="${i}" style="cursor:default">
+            <label class="field"><span>Ученик из заметок: <b>${esc(x.name)}</b></span>
+              <select class="input" name="sid"><option value="">＋ Новый ученик «${esc(x.name)}»</option>
+              ${list.map((s) => `<option value="${s.id}" ${s.id === id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+            <label class="field"><span>Цена урока, ₴</span><input class="input" type="number" name="price" inputmode="numeric" value="${id ? priceOfSt(id) || '' : ''}" placeholder="350"></label>
+            ${x.lessons ? `<div class="small">Оплачено <b>${lessonsWord(x.lessons)}</b>: прошло ${x.used.length}${x.used.length ? ` (${x.used.map(shortD).join(', ')})` : ''}, осталось <b>${left}</b></div>` : ''}
+            ${x.debts.length ? `<div class="small red-text">Долг ${lessonsWord(x.debts.length)}: ${x.debts.map(shortD).join(', ')}</div>` : ''}
+            ${x.lessons ? `<label class="small" style="display:flex;gap:8px;align-items:flex-start;margin-top:8px"><input type="checkbox" name="absorb" checked style="margin-top:3px">
+              <span>Уроки в расписании, где уже нажато «✓ Оплатил(а)», тоже считать из этого пакета</span></label>` : ''}
+          </div>`;
+        })
+        .join('')}
+      <p class="small muted">Если урок с этой датой уже есть в расписании панели — он не задвоится, его просто закроет пакет.</p>
+      <button class="btn block big" id="do-import">Перенести</button>`;
+    $$('#pv select[name=sid]').forEach((sel) =>
+      sel.addEventListener('change', () => {
+        const pr = sel.closest('.card').querySelector('[name=price]');
+        if (sel.value && !pr.value) pr.value = priceOfSt(Number(sel.value)) || '';
+      }),
+    );
+    $('#do-import').onclick = async () => {
+      const items = parsed.map((x, i) => {
+        const card = $(`#pv [data-i="${i}"]`);
+        const sid = Number(card.querySelector('[name=sid]').value) || null;
+        return { student_id: sid, name: x.name, price: Number(card.querySelector('[name=price]').value) || 0, lessons: x.lessons, used: x.used, debts: x.debts, absorb: card.querySelector('[name=absorb]')?.checked ?? true };
+      });
+      if (items.some((x) => !x.price) && !confirm('У кого-то не указана цена урока — долг будет без суммы. Продолжить?')) return;
+      $('#do-import').disabled = true;
+      try {
+        await api('/import-notes', { method: 'POST', body: { items } });
+        toast(`Перенесено: ${items.length} ${items.length === 1 ? 'ученик' : items.length < 5 ? 'ученика' : 'учеников'} ✓`);
+        location.hash = '#/payments';
+      } catch (err) {
+        $('#do-import').disabled = false;
+        if (!(err instanceof AuthError)) toast(err.message);
+      }
+    };
+    $('#pv').scrollIntoView({ behavior: 'smooth' });
+  };
+}
+
 /** Ученик в «Оплатах»: долг с датами, оплаты пакетом, кнопки «оплатила всё» / «+ пакет». */
 function openStudentPay(s) {
   const { el, close } = sheet(
@@ -1984,6 +2101,7 @@ function openStudentPay(s) {
       ${s.debt_count ? `<button class="btn big block pay-btn" data-a="all">✓ Оплатил(а) весь долг · ${lessonsWord(s.debt_count)}</button>` : ''}
       <button class="btn ghost big block" data-a="pkg">＋ Оплата наперёд (пакет)</button>
       <a class="btn ghost block" href="#/students/${s.id}">Карточка ученика</a>
+      <button class="link-btn" data-a="undo-notes" style="margin-top:6px">↺ Убрать перенесённое из заметок</button>
     </div>
     ${
       s.packages.length
@@ -2005,6 +2123,12 @@ function openStudentPay(s) {
         await api('/payments', { method: 'POST', body: { student_id: s.id, amount: s.debt_sum || 1, lessons: s.debt_count, lesson_price: s.price || null, note: 'оплата долга' } });
         close();
         toast(`✓ ${s.name}: долг оплачен`);
+        render();
+      } else if (a === 'undo-notes') {
+        if (!confirm(`Убрать у ${s.name} всё, что перенесено из заметок (пакет и прошлые уроки)?`)) return;
+        await api('/import-notes/undo', { method: 'POST', body: { student_id: s.id } });
+        close();
+        toast('Перенесённое из заметок убрано');
         render();
       } else if (a === 'pkg') {
         close();
