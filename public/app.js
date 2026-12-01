@@ -1576,10 +1576,6 @@ async function pageSchedule(week) {
     // Группы по времени: отменённый + записанный вместо него — одной строкой «~~Маша~~ → Оля»
     const groups = new Map();
     for (const it of items) {
-      if (it.kind !== 'lesson') {
-        const [eh, em] = it.end.split(':').map(Number);
-        if (new Date(day.getFullYear(), day.getMonth(), day.getDate(), eh, em).getTime() <= nowMs) continue; // прошедшие окна не нужны
-      }
       const k = it.start;
       if (!groups.has(k)) groups.set(k, []);
       groups.get(k).push(it);
