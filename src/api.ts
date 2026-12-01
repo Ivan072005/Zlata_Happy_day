@@ -291,6 +291,7 @@ route('GET', '/students/:id', async (env, _req, [id]) => {
     studentPrice(env, s.id),
   ]);
   const lgS = sum.students.get(s.id);
+  const paidIds = new Set([...sum.status.values()].map((v) => v.payment_id).filter((x) => x !== null));
 
   return json({
     finance: {
@@ -301,7 +302,8 @@ route('GET', '/students/:id', async (env, _req, [id]) => {
       debt_cancel: lgS?.debt_cancel ?? [],
       price: lgS?.price || price,
       classes: classes.results,
-      payments: (payments.results as any[]).filter((p) => !p.class_key),
+      // пакеты + оплаты за уроки, которых больше нет (урок перенесли) — их видно и можно убрать
+      payments: (payments.results as any[]).filter((p) => !p.class_key || !paidIds.has(p.id)),
     },
     student: { ...s, invite_code: undefined, invite_link: await inviteLink(env, s.invite_code) },
     stats: {

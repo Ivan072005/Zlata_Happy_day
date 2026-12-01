@@ -1332,7 +1332,7 @@ function itemPayBadge(d, it) {
 // Нажала на час → ✓ Оплатил(а) / ✗ Отменил(а) / ↔ Заменить. Пустой час → вписать имя.
 const PAY_CHIP = {
   paid: '<span class="pay-chip ok">✓ оплачено</span>',
-  package: '<span class="pay-chip ok">✓ пакет</span>',
+  package: '<span class="pay-chip ok">✓ оплачено</span>',
   unpaid: '<span class="pay-chip bad">не оплачено</span>',
   prepaid: '<span class="pay-chip soft">оплачено наперёд</span>',
   future: '',
@@ -1390,7 +1390,7 @@ function openSimpleLesson(d, it, group) {
   const cancelled = it.cancelled;
   const payLine =
     it.pay === 'paid' ? '<span class="green-text">✓ оплачено</span>'
-    : it.pay === 'package' ? '<span class="green-text">✓ оплачено (из пакета)</span>'
+    : it.pay === 'package' ? `<span class="green-text">✓ оплачено</span> <span class="small muted">— из оплаты, внесённой в «Оплатах»</span><br><a class="link-btn small" href="#/students/${it.student_id}">Посмотреть / убрать оплату →</a>`
     : it.pay === 'unpaid' ? '<span class="red-text">не оплачено</span>'
     : it.pay === 'prepaid' ? '<span class="green-text">оплачено наперёд</span>' : '';
   const { el, close } = sheet(
