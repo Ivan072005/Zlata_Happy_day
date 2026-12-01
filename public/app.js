@@ -1323,7 +1323,19 @@ function openAddItem(d) {
   });
   onSubmit($('#f-add', el), async (f) => {
     const start = f.start.slice(0, 5);
-    await saveWeekLines(d, (lines) => insertLine(lines, d.items, Number(f.day), start, lineFromForm(f)), 'Урок добавлен ✓');
+    const busy = d.items.filter((x) => isActive(x) && x.day === Number(f.day) && toMinutesStr(x.start) <= toMinutesStr(start) && toMinutesStr(x.end) > toMinutesStr(start));
+    if (busy.length && !confirm(`${['В понедельник', 'Во вторник', 'В среду', 'В четверг', 'В пятницу', 'В субботу', 'В воскресенье'][Number(f.day)]} в ${start} уже записан(а) ${busy.map((x) => x.name).join(', ')}.\n\nВсё равно записать в это же время?`)) return;
+    await saveWeekLines(
+      d,
+      (lines) => {
+        // свободный час на это время больше не нужен
+        const free = d.items.find((x) => x.kind === 'free' && x.day === Number(f.day) && x.start === start && toMinutesStr(x.end) - toMinutesStr(x.start) === 60);
+        if (free) lines[free.line - 1] = '\u0000';
+        insertLine(lines, d.items, Number(f.day), start, lineFromForm(f));
+        for (let i = lines.length - 1; i >= 0; i--) if (lines[i] === '\u0000') lines.splice(i, 1);
+      },
+      'Урок добавлен ✓',
+    );
     close();
   });
 }
@@ -1575,15 +1587,20 @@ async function pageSchedule(week) {
     const rows = [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([start, g]) => {
       const lessons = g.filter((x) => x.kind === 'lesson');
       if (!lessons.length) return slotRow(g[0], `data-line="${g[0].line}" style="cursor:pointer"`);
-      const active = lessons.find(isActive);
+      const actives = lessons.filter(isActive);
       const gone = lessons.filter((x) => !isActive(x));
-      const main = active ?? gone[gone.length - 1];
-      const names = `${gone.map((x) => `<s class="struck">${esc(x.name)}</s>${cancelChip(x) ? ` ${cancelChip(x).replace('pay-chip', 'pay-chip mini')}` : ''}`).join(' ')}${active ? `${gone.length ? ' <span class="muted">→</span> ' : ''}${esc(active.name)}` : ''}`;
-      const cls = !active ? (gone.some((x) => x.pay === 'unpaid') ? 'cancelled-row unpaid' : 'cancelled-row') : active.pay === 'unpaid' ? 'unpaid' : '';
-      return `<div class="row sched ${cls}" data-line="${main.line}">
+      const clash = actives.length > 1; // два урока в одно время — показать всех, а не одного
+      const row = (active, gone) => {
+        const main = active ?? gone[gone.length - 1];
+        const names = `${gone.map((x) => `<s class="struck">${esc(x.name)}</s>${cancelChip(x) ? ` ${cancelChip(x).replace('pay-chip', 'pay-chip mini')}` : ''}`).join(' ')}${active ? `${gone.length ? ' <span class="muted">→</span> ' : ''}${esc(active.name)}` : ''}`;
+        const cls = !active ? (gone.some((x) => x.pay === 'unpaid') ? 'cancelled-row unpaid' : 'cancelled-row') : active.pay === 'unpaid' ? 'unpaid' : '';
+        return `<div class="row sched ${cls}" data-line="${main.line}">
         <div class="sched-time"><b>${start}</b><span>${main.end}</span></div>
-        <div class="row-main"><div class="row-title">${names}</div><div class="row-sub">${active ? money(active.price) : `отменил(а) · ${isChargedCancel(main) ? money(main.price) : 'свободно'}`}</div></div>
+        <div class="row-main"><div class="row-title">${names}</div><div class="row-sub">${active ? money(active.price) : `отменил(а) · ${isChargedCancel(main) ? money(main.price) : 'свободно'}`}${clash ? ' · <span class="amber-text">⚠ два урока в одно время</span>' : ''}</div></div>
         <div class="row-end">${active ? PAY_CHIP[active.pay] ?? '' : ''}</div></div>`;
+      };
+      if (!actives.length) return row(null, gone);
+      return actives.map((a, i) => row(a, i === 0 ? gone : [])).join('');
       // (у отменённого без замены чип уже в имени)
     });
     const sum = items.filter(isActive).reduce((a, it) => a + it.price, 0);
