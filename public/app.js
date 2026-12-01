@@ -1813,42 +1813,57 @@ async function pagePayments() {
   };
   setFab('Оплата', () => openPaymentSheet(null));
   const { students } = await api('/payments-board');
-  const debtors = students.filter((s) => s.debt_count).sort((a, b) => b.debt_sum - a.debt_sum || b.debt_count - a.debt_count);
-  const ahead = students.filter((s) => s.prepaid > 0).sort((a, b) => a.name.localeCompare(b.name, 'ru'));
-  const total = debtors.reduce((a, s) => a + s.debt_sum, 0);
+  const total = students.reduce((a, s) => a + s.debt_sum, 0);
+  const debtors = students.filter((s) => s.debt_count).length;
+  // Карточки «как в заметках»: у кого есть пакет или долг
+  const shown = students
+    .filter((s) => s.packs.length || s.debt_count)
+    .sort((a, b) => b.debt_sum - a.debt_sum || a.prepaid - b.prepaid || a.name.localeCompare(b.name, 'ru'));
 
   $('#view').innerHTML = `
-    <div class="section-title">Не оплачено${total ? ` · ${money(total)}` : ''}</div>
-    ${
-      debtors.length
-        ? `<div class="list">${debtors
-            .map(
-              (s) => `<div class="row debt-row" data-sid="${s.id}">
-              <div class="row-main"><div class="row-title">${esc(s.name)} <span class="red-text">— ${lessonsWord(s.debt_count)}</span></div>
-                <div class="row-sub">${debtDates(s)}</div></div>
-              <div class="row-end"><b class="red-text">${money(s.debt_sum)}</b></div></div>`,
-            )
-            .join('')}</div>`
-        : '<div class="card empty"><div class="emoji">🎉</div>Все уроки оплачены</div>'
-    }
-    <div class="section-title">Оплачено наперёд</div>
-    ${
-      ahead.length
-        ? `<div class="list">${ahead
-            .map(
-              (s) => `<div class="row" data-sid="${s.id}"><div class="row-main"><div class="row-title">${esc(s.name)}</div></div>
-              <div class="row-end"><span class="badge green">${lessonsWord(s.prepaid)}</span></div></div>`,
-            )
-            .join('')}</div>`
-        : '<p class="small muted" style="margin:0 4px">Нет. «＋ Оплата» внизу — если заплатили пакетом наперёд.</p>'
-    }
-    <p class="small muted" style="text-align:center;margin-top:18px">Долги копятся сами: урок прошёл, а «✓ Оплатил(а)» не нажата — он здесь.<br>
-      Пакет наперёд сам закрывает уроки по порядку.</p>`;
+    <div class="card pay-top ${total ? 'has-debt' : ''}">
+      ${total ? `<b class="red-text">Не оплачено ${money(total)}</b><span class="small muted">${debtors} ${debtors === 1 ? 'ученик' : debtors < 5 ? 'ученика' : 'учеников'}</span>` : '<b class="green-text">🎉 Долгов нет</b>'}
+    </div>
+    ${shown.length ? shown.map(packCard).join('') : '<div class="card empty"><div class="emoji">💳</div>Пока нет оплат.<br>«＋ Оплата» внизу — записать, сколько уроков оплачено.</div>'}
+    <p class="small muted" style="text-align:center;margin-top:18px">● закрашено — урок прошёл (дата) · ○ — оплачен, ещё впереди<br>
+      <span class="red-text">красный</span> — урок прошёл, а оплаты нет (долг)</p>`;
 
   $('#view').onclick = (e) => {
     const r = e.target.closest('[data-sid]');
     if (r) openStudentPay(students.find((s) => s.id === Number(r.dataset.sid)));
   };
+}
+
+/** Карточка ученика в «Оплатах»: оплачено N уроков → кружки; прошедшие закрашены с датой; дальше без оплаты — долг. */
+function packCard(s) {
+  const active = s.packs.filter((p) => p.held.length < p.lessons);
+  const packs = active.length ? active : s.packs.slice(-1);
+  const left = s.prepaid;
+  const right = s.debt_count
+    ? `<b class="red-text">долг ${lessonsWord(s.debt_count)} · ${money(s.debt_sum)}</b>`
+    : left
+      ? `<span class="${left <= 1 ? 'amber-text' : 'green-text'}"><b>осталось ${lessonsWord(left)}</b></span>`
+      : '<span class="amber-text"><b>оплата закончилась</b></span>';
+  const cancels = new Set(s.debt_cancel || []);
+  let body = '';
+  for (const p of packs) {
+    const dots = [];
+    for (let i = 0; i < p.lessons; i++) {
+      if (i < p.held.length) dots.push(`<span class="pdot done"><i>✓</i>${i + 1} · ${shortDate(p.held[i])}</span>`);
+      else {
+        dots.push(`<span class="pdot"><i></i>${i + 1}</span>`);
+      }
+    }
+    body += `<div class="small muted pk-sub">Оплачено ${lessonsWord(p.lessons)} · ${shortDate(p.paid_at)}${p.amount ? ` · ${money(p.amount)}` : ''}</div><div class="pdots">${dots.join('')}</div>`;
+  }
+  if (s.debt_count) {
+    const from = packs.length ? packs[packs.length - 1].lessons : 0;
+    body += `<div class="pdots${packs.length ? '' : ' only-debt'}">${s.debt_dates
+      .map((t, i) => `<span class="pdot debt"><i>!</i>${from + i + 1} · ${shortDate(t)}${cancels.has(t) ? ' отм.' : ''}</span>`)
+      .join('')}</div>`;
+  }
+  return `<div class="card pack-card" data-sid="${s.id}">
+    <div class="pk-head"><b>${esc(s.name)}</b>${right}</div>${body}</div>`;
 }
 
 /** Ученик в «Оплатах»: долг с датами, оплаты пакетом, кнопки «оплатила всё» / «+ пакет». */

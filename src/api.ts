@@ -605,6 +605,7 @@ route('GET', '/payments-board', async (env) => {
       debt_dates: x?.debt_dates ?? [],
       debt_cancel: x?.debt_cancel ?? [],
       prepaid: x?.prepaid ?? 0,
+      packs: x?.packs ?? [],
       packages: pays.results.filter((p) => p.student_id === st.id),
     };
   });

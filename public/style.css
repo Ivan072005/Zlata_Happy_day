@@ -579,3 +579,21 @@ s.struck, .struck { text-decoration: line-through; text-decoration-thickness: 2p
 .row.sched.cancelled-row.unpaid .row-title { color: var(--text); }
 .cancel-mini { width: 100%; margin-top: 10px; display: flex; justify-content: space-between; align-items: center; gap: 8px;
   background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+
+/* Оплаты как в заметках: кружки по урокам */
+.pay-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.pay-top.has-debt { border-color: var(--red); }
+.pack-card { margin-top: 12px; cursor: pointer; }
+.pk-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 17px; }
+.pk-head .red-text, .pk-head .green-text, .pk-head .amber-text { font-size: 13px; white-space: nowrap; }
+.amber-text { color: var(--amber); }
+.pk-sub { margin: 8px 0 6px; }
+.pdots { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; }
+.pdot { display: flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; padding: 3px 0; }
+.pdot i { flex: none; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--line-strong); display: grid; place-items: center;
+  font-style: normal; font-size: 11px; font-weight: 800; color: #fff; }
+.pdot.done i { background: var(--amber); border-color: var(--amber); }
+.pdot.debt { color: var(--red); font-weight: 700; }
+.pdot.debt i { background: var(--red); border-color: var(--red); }
+.pdots + .pdots { margin-top: 6px; }
+.pdots.only-debt { margin-top: 8px; }
