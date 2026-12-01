@@ -3,7 +3,7 @@
 // У каждой недели свой текст в том же формате, что и постоянный график.
 // Новая неделя начинается с копии постоянного графика; правки недели действуют только на неё.
 // Уроки (таблица classes) всегда пересобираются из текста недели.
-import { parseSchedule } from '../public/parser.js';
+import { formatLine, parseSchedule } from '../public/parser.js';
 import type { Env } from './types';
 import { addWeeks, slotMs, weekKeyOf, weekRange } from './time';
 
@@ -218,3 +218,37 @@ export async function balance(env: Env, studentId: number) {
   return { paid: row?.paid ?? 0, charged: row?.charged ?? 0, held: row?.held ?? 0, balance: (row?.paid ?? 0) - (row?.charged ?? 0) };
 }
 
+
+/**
+ * Убрать учеников из графиков: их уроки становятся свободными часами — в постоянном графике
+ * и во всех неделях. Иначе при пересборке недели ученик создался бы заново.
+ */
+export async function removeFromSchedules(env: Env, names: string[]) {
+  const drop = new Set(names.map(norm));
+  if (!drop.size) return;
+  const strip = (text: string) => {
+    const lines = text.split('\n');
+    let changed = false;
+    for (const it of parse(text).items) {
+      if (it.kind === 'lesson' && it.name && drop.has(norm(it.name))) {
+        // отменённая строка рядом с заменой просто исчезает, иначе час становится свободным
+        lines[it.line - 1] = it.cancelled ? '\u0000' : (formatLine as any)({ kind: 'free', start: it.start, end: it.end });
+        changed = true;
+      }
+    }
+    return changed ? lines.filter((l) => l !== '\u0000').join('\n') : null;
+  };
+  const tpl = await getTemplate(env);
+  if (tpl) {
+    const t = strip(tpl.text);
+    if (t !== null) await env.DB.prepare('UPDATE templates SET text = ? WHERE id = ?').bind(t, tpl.id).run();
+  }
+  const { results } = await env.DB.prepare('SELECT week, text FROM week_texts').all<{ week: string; text: string }>();
+  const students = await studentMap(env);
+  for (const w of results) {
+    const t = strip(w.text);
+    if (t === null) continue;
+    await env.DB.prepare('UPDATE week_texts SET text = ? WHERE week = ?').bind(t, w.week).run();
+    await rebuildWeek(env, w.week, t, students);
+  }
+}

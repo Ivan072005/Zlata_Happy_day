@@ -1,7 +1,7 @@
 import { checkPassword, clearSessionCookie, isAuthed, makeSessionCookie } from './auth';
 import * as db from './db';
 import { lessonStatus, notifyLessonOpen, wordsUsed } from './lessons';
-import { allocate, balance, ensureWeek, getTemplate, getWeek, norm, parse, resetWeek, saveTemplate, saveWeek, type ClassRow } from './schedule';
+import { allocate, balance, ensureWeek, getTemplate, getWeek, norm, parse, removeFromSchedules, resetWeek, saveTemplate, saveWeek, type ClassRow } from './schedule';
 import { absorbDebts, migrateMarks, paymentWithFreeSlot, studentPrice, summary, SUMMARY_SQL } from './marks';
 import { classKey, ledger, migrateLedger } from './ledger';
 import { tg } from './telegram';
@@ -345,17 +345,34 @@ route('PATCH', '/students/:id', async (env, _req, [id], body) => {
   return json({ ok: true });
 });
 
+/** Удалить учеников: всё про них и их часы в графиках (часы становятся свободными). */
+async function deleteStudents(env: Env, ids: number[]) {
+  if (!ids.length) return 0;
+  const ph = ids.map(() => '?').join(',');
+  const { results } = await env.DB.prepare(`SELECT id, name FROM students WHERE id IN (${ph})`).bind(...ids).all<{ id: number; name: string }>();
+  if (!results.length) return 0;
+  const found = results.map((r) => r.id);
+  const fph = found.map(() => '?').join(',');
+  await env.DB.batch(
+    ['messages', 'sessions', 'lessons', 'classes', 'payments', 'lesson_marks'].map((t) =>
+      env.DB.prepare(`DELETE FROM ${t} WHERE student_id IN (${fph})`).bind(...found),
+    ),
+  );
+  // Убрать из графиков раньше, чем удалить учеников (иначе пересборка создаст их заново)
+  await env.DB.prepare(`DELETE FROM students WHERE id IN (${fph})`).bind(...found).run();
+  const others = await env.DB.prepare('SELECT name FROM students').all<{ name: string }>();
+  const still = new Set(others.results.map((o) => norm(o.name)));
+  await removeFromSchedules(env, results.map((r) => r.name).filter((n) => !still.has(norm(n))));
+  return found.length;
+}
+
+route('POST', '/students/delete', async (env, _req, _p, body) => {
+  const ids = (Array.isArray(body.ids) ? body.ids : []).map((x: unknown) => int(x, 1, 1e9)).slice(0, 500);
+  return json({ deleted: await deleteStudents(env, ids) });
+});
+
 route('DELETE', '/students/:id', async (env, _req, [id]) => {
-  const sid = Number(id);
-  await env.DB.batch([
-    env.DB.prepare('DELETE FROM messages WHERE student_id = ?').bind(sid),
-    env.DB.prepare('DELETE FROM sessions WHERE student_id = ?').bind(sid),
-    env.DB.prepare('DELETE FROM lessons WHERE student_id = ?').bind(sid),
-    env.DB.prepare('DELETE FROM classes WHERE student_id = ?').bind(sid),
-    env.DB.prepare('DELETE FROM payments WHERE student_id = ?').bind(sid),
-    env.DB.prepare('DELETE FROM lesson_marks WHERE student_id = ?').bind(sid),
-    env.DB.prepare('DELETE FROM students WHERE id = ?').bind(sid),
-  ]);
+  await deleteStudents(env, [Number(id)]);
   return json({ ok: true });
 });
 
@@ -591,7 +608,12 @@ route('POST', '/lesson-pay', async (env, _req, _p, body) => {
 
 /** Стереть все оплаты и отметки (график и ученики остаются). */
 route('POST', '/wipe-payments', async (env) => {
-  await env.DB.batch([env.DB.prepare('DELETE FROM payments'), env.DB.prepare('DELETE FROM lesson_marks')]);
+  // Стереть оплаты и начать учёт с этого момента — иначе все прошедшие уроки снова стали бы «не оплачено»
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM payments'),
+    env.DB.prepare('DELETE FROM lesson_marks'),
+    env.DB.prepare("INSERT INTO settings (key, value) VALUES ('pay_from', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(String(Date.now())),
+  ]);
   return json({ ok: true });
 });
 

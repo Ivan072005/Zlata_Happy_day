@@ -357,9 +357,9 @@ async function pageHome() {
 
 // ───────── Ученики ─────────
 async function pageStudents() {
-  setHeader({ title: 'Ученики' });
-  setFab('Ученик', openAddStudent);
   const { students } = await api('/students');
+  setHeader({ title: 'Ученики', action: students.length ? `<button class="btn ghost" style="min-height:38px;padding:6px 12px" id="sel-toggle">Удалить…</button>` : '' });
+  setFab('Ученик', openAddStudent);
 
   const row = (s) => {
     let sub;
@@ -367,7 +367,8 @@ async function pageStudents() {
     else if (s.open_lessons) sub = '<span class="dot blue"></span> Занятие открыто';
     else if (s.next_lesson_at) sub = `<span class="dot green"></span> Занятие ${fmtWhen(s.next_lesson_at)}`;
     else sub = `<span class="dot green"></span> ${fmtAgo(s.last_active)}`;
-    return `<a class="row" href="#/students/${s.id}" data-name="${esc(s.name.toLowerCase())}">
+    return `<a class="row" href="#/students/${s.id}" data-name="${esc(s.name.toLowerCase())}" data-id="${s.id}">
+      <span class="sel-box" aria-hidden="true"></span>
       <div class="avatar">${esc(initials(s.name))}</div>
       <div class="row-main"><div class="row-title">${esc(s.name)}</div>
       <div class="row-sub" style="display:flex;align-items:center;gap:6px">${sub}</div></div>
@@ -388,6 +389,55 @@ async function pageStudents() {
   $('#q').oninput = (e) => {
     const q = e.target.value.trim().toLowerCase();
     $$('#view [data-name]').forEach((el) => (el.hidden = q && !el.dataset.name.includes(q)));
+  };
+
+  // Режим удаления: отметить учеников галочками → «Удалить выбранных»
+  const picked = new Set();
+  let selecting = false;
+  const bar = document.createElement('div');
+  bar.className = 'sel-bar';
+  bar.hidden = true;
+  bar.innerHTML = `<button class="btn ghost" data-sel="cancel">Отмена</button><button class="btn danger" data-sel="go" disabled>Удалить</button>`;
+  $('#view').append(bar);
+  const sync = () => {
+    $$('#view [data-id]').forEach((r) => r.classList.toggle('picked', picked.has(Number(r.dataset.id))));
+    const go = $('[data-sel=go]', bar);
+    go.disabled = !picked.size;
+    go.textContent = picked.size ? `Удалить (${picked.size})` : 'Удалить';
+  };
+  const setSelecting = (on) => {
+    selecting = on;
+    picked.clear();
+    $('#view').classList.toggle('selecting', on);
+    bar.hidden = !on;
+    $('.fab')?.toggleAttribute('hidden', on);
+    const t = $('#sel-toggle');
+    if (t) t.textContent = on ? 'Отмена' : 'Удалить…';
+    sync();
+  };
+  $('#sel-toggle')?.addEventListener('click', () => setSelecting(!selecting));
+  $('#view').onclick = async (e) => {
+    const sel = e.target.closest('[data-sel]')?.dataset.sel;
+    if (sel === 'cancel') return setSelecting(false);
+    if (sel === 'go') {
+      const names = students.filter((x) => picked.has(x.id)).map((x) => x.name);
+      if (!confirm(`Удалить ${picked.size === 1 ? names[0] : `${picked.size} ${plural(picked.size, 'ученика', 'учеников', 'учеников')}`}?\n\nИх часы в графике станут свободными, оплаты и история удалятся. Это нельзя отменить.`)) return;
+      try {
+        const r = await api('/students/delete', { method: 'POST', body: { ids: [...picked] } });
+        toast(`Удалено: ${r.deleted}`);
+        render();
+      } catch (err) {
+        if (!(err instanceof AuthError)) toast(err.message);
+      }
+      return;
+    }
+    if (!selecting) return;
+    const row = e.target.closest('[data-id]');
+    if (!row) return;
+    e.preventDefault();
+    const id = Number(row.dataset.id);
+    picked.has(id) ? picked.delete(id) : picked.add(id);
+    sync();
   };
 }
 
@@ -611,7 +661,7 @@ async function pageStudent(id) {
         toast(s.archived ? 'Ученик возвращён' : 'Перемещён в архив');
         render();
       } else if (a === 'delete') {
-        if (!confirm(`Удалить ${s.name} и всю его статистику? Это нельзя отменить.`)) return;
+        if (!confirm(`Удалить ${s.name}?\n\nЕго часы в графике станут свободными, оплаты и история удалятся. Это нельзя отменить.`)) return;
         await api(`/students/${s.id}`, { method: 'DELETE' });
         toast('Удалено');
         location.hash = '#/students';
@@ -1697,7 +1747,17 @@ const isoDate = (ms) => toLocalInput(ms).slice(0, 10);
 const lessonsWord = (n) => `${n} ${plural(n, 'урок', 'урока', 'уроков')}`;
 
 async function pagePayments() {
-  setHeader({ title: 'Оплаты' });
+  setHeader({ title: 'Оплаты', action: `<button class="btn ghost" style="min-height:38px;padding:6px 12px" id="pay-clear">🧹 Очистить</button>` });
+  $('#pay-clear').onclick = async () => {
+    if (!confirm('Очистить все оплаты и долги?\n\nУчёт начнётся с этой минуты: прошедшие уроки больше не будут считаться долгом. Расписание и ученики останутся.')) return;
+    try {
+      await api('/wipe-payments', { method: 'POST' });
+      toast('Оплаты очищены — учёт с сегодняшнего дня');
+      render();
+    } catch (err) {
+      if (!(err instanceof AuthError)) toast(err.message);
+    }
+  };
   setFab('Оплата', () => openPaymentSheet(null));
   const { students } = await api('/payments-board');
   const debtors = students.filter((s) => s.debt_count).sort((a, b) => b.debt_sum - a.debt_sum || b.debt_count - a.debt_count);
@@ -1896,7 +1956,7 @@ async function pageSettings() {
 
     <div class="section-title">Оплаты</div>
     <div class="card">
-      <p style="margin:0 0 10px" class="small">Стереть все оплаты и отметки (например, тестовые) и начать с чистого листа. Расписание и ученики останутся.</p>
+      <p style="margin:0 0 10px" class="small">Стереть все оплаты и долги и начать учёт с этой минуты (прошедшие уроки больше не считаются долгом). Расписание и ученики останутся.</p>
       <button class="btn danger block" data-action="wipe">Стереть все оплаты</button>
     </div>
 
@@ -1969,9 +2029,9 @@ async function pageSettings() {
         installPrompt.prompt();
         installPrompt = null;
       } else if (a === 'wipe') {
-        if (!confirm('Стереть ВСЕ оплаты и отметки? Это нельзя отменить. Расписание и ученики останутся.')) return;
+        if (!confirm('Стереть ВСЕ оплаты и долги? Учёт начнётся с этой минуты. Это нельзя отменить. Расписание и ученики останутся.')) return;
         await api('/wipe-payments', { method: 'POST' });
-        toast('Все оплаты стёрты');
+        toast('Оплаты очищены — учёт с сегодняшнего дня');
       } else if (a === 'logout') {
         await api('/logout', { method: 'POST' });
         renderLogin();

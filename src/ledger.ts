@@ -43,6 +43,10 @@ export async function ledger(env: Env, opts: { studentIds?: number[] } = {}) {
       .all<{ id: number; student_id: number; lessons: number | null; lesson_price: number | null; class_key: string | null }>(),
   ]);
 
+  // «Очистить оплаты» = начать учёт с этого момента: уроки до него не считаются ни долгом, ни оплатой
+  const from = await env.DB.prepare("SELECT value FROM settings WHERE key = 'pay_from'").first<{ value: string | null }>();
+  const payFrom = Number(from?.value ?? 0) || 0;
+  if (payFrom) classes.results = classes.results.filter((c) => c.starts_at >= payFrom);
   const classKeys = new Set(classes.results.map((c) => classKey(c.student_id, c.starts_at)));
   const direct = new Map<string, number>(); // ключ урока → id оплаты
   const pool = new Map<number, number>(); // ученик → уроков в пакетах
