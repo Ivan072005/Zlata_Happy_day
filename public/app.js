@@ -1012,6 +1012,7 @@ function slotRow(s, attrs = '') {
   return `<div class="row sched slot ${s.kind}" ${attrs}><div class="sched-time"><b>${s.start}</b></div>
     <div class="row-main"><div class="row-sub">${label}</div></div>${s.kind === 'free' && attrs ? '<div class="row-end small">+ урок</div>' : ''}</div>`;
 }
+const WORK_FROM = 9, WORK_TO = 22; // рабочие часы: окна 9:00 … 21:00
 const toMinutesStr = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
 const fromMinutesStr = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 const DURATIONS = [60, 90, 120, 150, 180];
@@ -1399,6 +1400,7 @@ function openSimpleFree(d, it) {
     await saveWeekLines(
       d,
       (lines) => {
+        if (it.virtual) return insertLine(lines, d.items, it.day, at, formatLine({ kind: 'lesson', start: at, end: fromMinutesStr(e), name: f.name.trim(), price: Number(f.price) }));
         const parts = [];
         if (s > toMinutesStr(it.start)) parts.push(formatLine({ kind: 'free', start: it.start, end: at })); // часы до — остаются свободными
         parts.push(formatLine({ kind: 'lesson', start: at, end: fromMinutesStr(e), name: f.name.trim(), price: Number(f.price) }));
@@ -1571,6 +1573,12 @@ async function pageSchedule(week) {
   for (let i = 0; i < 7; i++) {
     const day = new Date(from.getFullYear(), from.getMonth(), from.getDate() + i);
     const items = d.items.filter((it) => it.day === i);
+    // Рабочий день Златы 9:00–22:00: каждый час, где ничего не записано, — свободное окно
+    for (let h = WORK_FROM; h < WORK_TO; h++) {
+      const m = h * 60;
+      if (!items.some((x) => toMinutesStr(x.start) <= m && toMinutesStr(x.end) > m))
+        items.push({ kind: 'free', day: i, start: fromMinutesStr(m), end: fromMinutesStr(m + 60), virtual: true });
+    }
     if (!items.length && i >= 5) continue;
     const isToday = day.toDateString() === todayKey;
     // Группы по времени: отменённый + записанный вместо него — одной строкой «~~Маша~~ → Оля»
@@ -1582,7 +1590,8 @@ async function pageSchedule(week) {
     }
     const rows = [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([start, g]) => {
       const lessons = g.filter((x) => x.kind === 'lesson');
-      if (!lessons.length) return slotRow(g[0], `data-line="${g[0].line}" style="cursor:pointer"`);
+      if (!lessons.length)
+        return slotRow(g[0], g[0].virtual ? `data-vday="${g[0].day}" data-vstart="${g[0].start}" style="cursor:pointer"` : `data-line="${g[0].line}" style="cursor:pointer"`);
       const actives = lessons.filter(isActive);
       const gone = lessons.filter((x) => !isActive(x));
       const clash = actives.length > 1; // два урока в одно время — показать всех, а не одного
@@ -1617,6 +1626,11 @@ async function pageSchedule(week) {
         return render();
       }
       if (e.target.closest('[data-act=add]')) return openAddItem(d);
+      const v = e.target.closest('[data-vstart]');
+      if (v) {
+        const st = v.dataset.vstart;
+        return openSimpleFree(d, { kind: 'free', day: Number(v.dataset.vday), start: st, end: fromMinutesStr(toMinutesStr(st) + 60), virtual: true });
+      }
       const r = e.target.closest('[data-line]');
       if (!r) return;
       const it = d.items.find((x) => x.line === Number(r.dataset.line));
