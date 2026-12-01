@@ -592,6 +592,70 @@ route('DELETE', '/payments/:id', async (env, _req, [id]) => {
   return json({ ok: true });
 });
 
+// ───────── Перенос оплат из заметок ─────────
+
+/**
+ * Перенос из заметок Златы. Панель сама разбирает текст и присылает готовую структуру:
+ * для каждого ученика — «пакеты» (оплата: даты проведённых уроков + сколько ещё наперёд) и «долги» (даты без оплаты).
+ */
+route('POST', '/import-payments', async (env, _req, _p, body) => {
+  const list = Array.isArray(body.students) ? body.students : [];
+  if (!list.length || list.length > 200) throw new HttpError(400, 'Нечего переносить');
+  const isDate = (d: unknown) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
+  const now = Date.now();
+  const all = await env.DB.prepare('SELECT id, name FROM students WHERE archived = 0').all<{ id: number; name: string }>();
+  const byName = new Map(all.results.map((r) => [norm(r.name), r.id]));
+  let created = 0, packages = 0, marks = 0, debts = 0;
+
+  for (const st of list) {
+    const name = str(st.name, 80, true)!;
+    let sid = byName.get(norm(name));
+    if (!sid) {
+      const res = await env.DB.prepare("INSERT INTO students (name, level, created_at) VALUES (?, 'B1', ?)").bind(name, now).run();
+      sid = Number(res.meta.last_row_id);
+      byName.set(norm(name), sid);
+      created++;
+    }
+    if (body.replace) {
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM lesson_marks WHERE student_id = ?').bind(sid),
+        env.DB.prepare('DELETE FROM payments WHERE student_id = ?').bind(sid),
+      ]);
+    }
+    const price = await studentPrice(env, sid);
+    for (const run of Array.isArray(st.runs) ? st.runs : []) {
+      const dates: string[] = (Array.isArray(run.dates) ? run.dates : []).filter(isDate).slice(0, 200);
+      if (run.type === 'debt') {
+        for (const d of dates) {
+          await env.DB.prepare('INSERT INTO lesson_marks (student_id, payment_id, date, price, created_at) VALUES (?, NULL, ?, ?, ?)')
+            .bind(sid, d, price, now)
+            .run();
+          debts++;
+        }
+        continue;
+      }
+      const empty = Math.max(0, Math.min(200, Number(run.empty) || 0));
+      const lessons = dates.length + empty;
+      if (!lessons) continue;
+      const paidAt = dates.length ? new Date(`${dates[0]}T12:00:00Z`).getTime() : now;
+      const res = await env.DB.prepare(
+        'INSERT INTO payments (student_id, amount, lessons, lesson_price, note, paid_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
+        .bind(sid, lessons * price, lessons, price || null, 'из заметок', paidAt, now)
+        .run();
+      const pid = Number(res.meta.last_row_id);
+      packages++;
+      for (const d of dates) {
+        await env.DB.prepare('INSERT INTO lesson_marks (student_id, payment_id, date, price, created_at) VALUES (?, ?, ?, ?, ?)')
+          .bind(sid, pid, d, price, now)
+          .run();
+        marks++;
+      }
+    }
+  }
+  return json({ created, packages, marks, debts });
+});
+
 // ───────── Отметки уроков (кружки) ─────────
 
 const dateStr = (v: unknown) => {

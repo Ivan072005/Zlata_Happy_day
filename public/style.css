@@ -453,3 +453,34 @@ button.pl { font: inherit; color: inherit; background: var(--surface); cursor: p
 .theme-btn { font-size: 20px; line-height: 1; }
 
 @media (max-width: 480px) { .hide-sm { display: none; } }
+
+/* ───────── Оплаты как в Заметках ───────── */
+.notes { display: flex; flex-direction: column; gap: 14px; margin-top: 12px; }
+.pnote { background: var(--surface); border-radius: var(--radius); padding: 12px 14px 8px; border: 1px solid var(--line); border-left: 5px solid var(--uc, var(--accent)); }
+.note-head { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+.note-name { font-size: 18px; font-weight: 800; color: var(--text); }
+.note-sum { flex: 1; font-size: 13px; font-weight: 700; }
+.note-add { width: 34px; height: 34px; border-radius: 50%; border: 0; background: var(--accent); color: var(--on-accent); font-size: 20px; font-weight: 700; cursor: pointer; flex: none; }
+.nl {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 40px; padding: 4px 2px;
+  border: 0; background: none; font: inherit; font-size: 17px; color: var(--text); text-align: left; cursor: pointer;
+  font-variant-numeric: tabular-nums; border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+}
+.nl:last-child { border-bottom: 0; }
+.nl-c { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: 14px; font-weight: 900; }
+.nl.done .nl-c { background: #e8b400; color: #fff; }
+.nl.done .nl-t { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 4px; }
+.nl.empty .nl-c { border: 2px solid var(--line-strong); }
+.nl.empty { color: var(--muted); }
+.nl.empty:active .nl-c { background: #e8b400; border-color: #e8b400; }
+.nl.debt { color: var(--red); padding-left: 36px; }
+.nl.add-debt { color: var(--accent); font-size: 14px; font-weight: 600; min-height: 34px; }
+.nl-pay { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); margin-top: 6px; }
+.nl-x { border: 0; background: none; color: var(--muted); font-size: 14px; cursor: pointer; padding: 4px 6px; }
+.nl-x:hover { color: var(--red); }
+.nl-sep { height: 1px; background: var(--line-strong); margin: 8px 0 2px; }
+.note-top { position: sticky; top: calc(56px + var(--safe-t)); z-index: 6; background: var(--bg); padding: 4px 0 8px; }
+.imp-run { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+.chip.guess { background: var(--amber-soft); border-color: var(--amber); }
+.big-chips .chip { min-width: 52px; font-size: 17px; font-weight: 700; text-align: center; }
+.more-fields summary { cursor: pointer; margin: 4px 0 8px; }

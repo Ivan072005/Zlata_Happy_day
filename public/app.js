@@ -214,6 +214,7 @@ const routes = [
   [/^#\/sessions\/(\d+)$/, pageSession, 'students'],
   [/^#\/topics$/, pageTopics, 'settings'],
   [/^#\/payments$/, pagePayments, 'payments'],
+  [/^#\/payments-import$/, pagePaymentsImport, 'payments'],
   [/^#\/settings$/, pageSettings, 'settings'],
 ];
 
@@ -869,15 +870,18 @@ async function openPaymentSheet(student, finance = null, defaults = {}) {
           <datalist id="pay-students">${students.map((s) => `<option value="${esc(s.name)}">`).join('')}</datalist></label>`
       }
       ${chips.length ? `<div class="chips" id="pay-chips">${chips.map(([v, l]) => `<button type="button" class="chip" data-v="${v}">${l}</button>`).join('')}</div>` : ''}
+      <div class="small muted" style="margin-bottom:6px">Сколько уроков оплатили:</div>
+      <div class="chips big-chips" id="cnt-chips">${[1, 4, 8, 10, 12].map((n) => `<button type="button" class="chip" data-n="${n}">${n}</button>`).join('')}</div>
       <div class="grid-3">
         <label class="field"><span>Сколько уроков</span><input class="input" type="number" name="count" min="1" max="100" inputmode="numeric" placeholder="8"></label>
         <label class="field"><span>Цена урока, ₴</span><input class="input" type="number" name="price" min="1" inputmode="numeric" value="${lastPrice || ''}" placeholder="350"></label>
         <label class="field"><span>Сумма, ₴</span><input class="input" type="number" name="amount" min="1" step="1" required inputmode="numeric" value="${defaults.amount ?? ''}" placeholder="2800"></label>
       </div>
-      <p class="small muted" style="margin-top:-6px">Можно числом уроков (сумма посчитается) или просто суммой — если оплатили частично.</p>
-      <label class="field"><span>Дата</span><input class="input" type="date" name="date" value="${toLocalInput(Date.now()).slice(0, 10)}" required></label>
-      <label class="field"><span>Комментарий (необязательно)</span><input class="input" name="note" maxlength="200" placeholder="Например: наличными"></label>
-      <p class="small muted" style="margin-top:0">В «Оплатах» появится столько пустых кружков, сколько уроков. Неоплаченные уроки ученика сразу перейдут в эту оплату.</p>
+      <details class="more-fields"><summary class="small muted">Дата оплаты и комментарий</summary>
+        <label class="field mt"><span>Дата</span><input class="input" type="date" name="date" value="${toLocalInput(Date.now()).slice(0, 10)}" required></label>
+        <label class="field"><span>Комментарий</span><input class="input" name="note" maxlength="200" placeholder="Например: наличными"></label>
+      </details>
+      <p class="small muted">Появится столько пустых кружков, сколько уроков. Долг ученика сразу перейдёт в эту оплату.</p>
       <button class="btn block big" type="submit">Внести оплату</button>
     </form>`,
   );
@@ -892,6 +896,13 @@ async function openPaymentSheet(student, finance = null, defaults = {}) {
     if (n > 0 && (!note.value || /^\d+ урок/.test(note.value))) note.value = `${n} ${plural(n, 'урок', 'урока', 'уроков')}`;
   };
   count.addEventListener('input', recalc);
+  $('#cnt-chips', el).addEventListener('click', (e) => {
+    const c = e.target.closest('[data-n]');
+    if (!c) return;
+    $$('#cnt-chips .chip', el).forEach((x) => x.classList.toggle('on', x === c));
+    count.value = c.dataset.n;
+    recalc();
+  });
   price.addEventListener('input', recalc);
   $('[name=name]', el)?.addEventListener('change', async (e) => {
     // Существующий ученик: подставить его цену урока
@@ -1560,8 +1571,8 @@ async function pageTextEditor(mode, week = null) {
 }
 
 // ───────── Оплаты (как в заметках) ─────────
-// Оплата = N кружков. Злата сама закрашивает кружок и вписывает дату урока.
-// Урок без оплаты — в «Не оплачено». Новая оплата сама забирает неоплаченные уроки в свои кружки.
+// Вид как в её заметке: имя → «✓ 1 - 17.10» … «○ 8». Тап по пустому кружку — сразу сегодняшняя дата.
+// Тап по закрашенному — поменять дату / снять. Долг — строки «1 - 03.10» без кружка.
 const shortDate = (v) => {
   const d = typeof v === 'string' ? new Date(`${v}T12:00:00`) : new Date(v);
   return d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' });
@@ -1569,72 +1580,59 @@ const shortDate = (v) => {
 const isoDate = (ms) => toLocalInput(ms).slice(0, 10);
 const lessonsWord = (n) => `${n} ${plural(n, 'урок', 'урока', 'уроков')}`;
 
-function payCard(s, { expanded = false } = {}) {
-  const badges = [];
-  if (s.debt_count) badges.push(`<span class="badge red">не оплачено ${lessonsWord(s.debt_count)}${s.debt_sum ? ` · ${money(s.debt_sum)}` : ''}</span>`);
-  if (s.prepaid) badges.push(`<span class="badge green">наперёд ${lessonsWord(s.prepaid)}</span>`);
-  if (!badges.length) badges.push(s.payments.length ? '<span class="badge">всё оплачено</span>' : '<span class="badge">оплат пока нет</span>');
-
+function noteBlock(s, { expanded = false } = {}) {
+  const sum = [];
+  if (s.debt_count) sum.push(`<span class="red-text">долг ${s.debt_count}</span>`);
+  if (s.prepaid) sum.push(`<span class="green-text">наперёд ${s.prepaid}</span>`);
   const pk = s.payments;
   const shown = expanded ? pk : pk.slice(-2);
   const hidden = pk.length - shown.length;
 
   const pkHtml = shown
-    .map((p) => {
-      const cells = [];
+    .map((p, idx) => {
+      const lines = [];
       p.marks.forEach((m, i) =>
-        cells.push(`<button class="pl done" data-mark="${m.id}" data-sid="${s.id}"><span class="pl-mark">✓</span><span class="pl-n">${i + 1}</span><span class="pl-d">${shortDate(m.date)}</span></button>`),
+        lines.push(`<button class="nl done" data-mark="${m.id}" data-sid="${s.id}"><span class="nl-c">✓</span><span class="nl-t">${i + 1} - ${shortDate(m.date)}</span></button>`),
       );
       for (let i = p.marks.length; i < p.lessons; i++) {
-        cells.push(`<button class="pl empty" data-fill="${p.id}" data-sid="${s.id}"><span class="pl-mark"></span><span class="pl-n">${i + 1}</span><span class="pl-d"></span></button>`);
+        lines.push(`<button class="nl empty" data-fill="${p.id}" data-sid="${s.id}"><span class="nl-c"></span>${i + 1}</button>`);
       }
-      return `<div class="pk">
-        <div class="pk-head"><span><b>Оплата ${shortDate(p.paid_at)} · ${money(p.amount)}</b>${p.lessons ? ` · ${lessonsWord(p.lessons)}` : ''}${p.note && !/^\d+ урок/.test(p.note) ? `<span class="muted"> · ${esc(p.note)}</span>` : ''}</span>
-          <button class="pk-del" data-del-pay="${p.id}" data-label="${esc(`${s.name}: ${money(p.amount)} от ${shortDate(p.paid_at)}`)}">✕ Убрать</button></div>
-        ${p.lessons ? `<div class="pl-grid">${cells.join('')}</div>` : '<div class="small muted">Оплата суммой (без числа уроков)</div>'}
-      </div>`;
+      return `${idx || hidden ? '<div class="nl-sep"></div>' : ''}
+        <div class="nl-pay"><span>оплата ${shortDate(p.paid_at)}${p.amount ? ` · ${money(p.amount)}` : ''}${p.lessons ? ` · ${lessonsWord(p.lessons)}` : ''}</span>
+          <button class="nl-x" data-del-pay="${p.id}" data-label="${esc(`${s.name}: ${p.lessons ? lessonsWord(p.lessons) : money(p.amount)} от ${shortDate(p.paid_at)}`)}" aria-label="Убрать оплату">✕</button></div>
+        ${lines.join('')}`;
     })
     .join('');
 
   const debtHtml = s.debts.length
-    ? `<div class="pk unpaid"><div class="pk-head"><b>Не оплачено</b></div><div class="pl-grid">${s.debts
-        .map((m, i) => `<button class="pl due" data-mark="${m.id}" data-sid="${s.id}"><span class="pl-mark">✗</span><span class="pl-n">${i + 1}</span><span class="pl-d">${shortDate(m.date)}</span></button>`)
-        .join('')}</div></div>`
+    ? `${pk.length ? '<div class="nl-sep"></div>' : ''}<div class="nl-pay red-text"><span>не оплачено · ${lessonsWord(s.debts.length)}${s.debt_sum ? ` · ${money(s.debt_sum)}` : ''}</span></div>${s.debts
+        .map((m, i) => `<button class="nl debt" data-mark="${m.id}" data-sid="${s.id}">${i + 1} - ${shortDate(m.date)}</button>`)
+        .join('')}`
     : '';
 
-  return `<div class="card pay-card" data-name="${esc(s.name.toLowerCase())}">
-    <div class="pay-head">
-      <a href="#/students/${s.id}" class="pay-name">${esc(s.name)}</a>
-      <button class="btn" style="min-height:36px;padding:6px 12px" data-pay="${s.id}">+ Оплата</button>
-    </div>
-    <div class="pay-badges">${badges.join('')}${s.price ? `<span class="small muted">урок ${money(s.price)}</span>` : ''}</div>
-    ${hidden > 0 ? `<button class="link-btn" data-more="${s.id}">Показать ещё ${hidden} ${plural(hidden, 'оплату', 'оплаты', 'оплат')}</button>` : ''}
-    ${pkHtml}
-    ${debtHtml}
-    <button class="link-btn mt" data-debt="${s.id}">+ Урок без оплаты</button>
-  </div>`;
+  return `<section class="pnote" data-name="${esc(s.name.toLowerCase())}">
+    <div class="note-head"><a href="#/students/${s.id}" class="note-name">${esc(s.name)}</a>
+      <span class="note-sum">${sum.join(' · ')}</span>
+      <button class="note-add" data-pay="${s.id}" aria-label="Добавить оплату">＋</button></div>
+    ${hidden > 0 ? `<button class="link-btn small" data-more="${s.id}">ещё ${hidden} ${plural(hidden, 'оплата', 'оплаты', 'оплат')}</button>` : ''}
+    ${pkHtml}${debtHtml}
+    ${!pk.length && !s.debts.length ? '<div class="nl muted" style="cursor:default">оплат пока нет</div>' : ''}
+    <button class="nl add-debt" data-debt="${s.id}">+ урок без оплаты</button>
+  </section>`;
 }
 
-/** Окно отметки: дата урока (подсказки — уроки ученика из расписания). */
-function openMarkSheet(s, { paymentId = null, mark = null, debt = false } = {}) {
+/** Окно: поменять дату / снять отметку / записать урок без оплаты. */
+function openMarkSheet(s, { mark = null, debt = false } = {}) {
   const now = Date.now();
-  const dates = [...new Set(s.lesson_dates.map((t) => isoDate(t)))];
-  const used = new Set([...s.payments.flatMap((p) => p.marks), ...s.debts].map((m) => m.date));
-  const title = mark ? `${s.name} · ${shortDate(mark.date)}` : debt ? `${s.name} · урок без оплаты` : `${s.name} · закрасить кружок`;
+  const dates = [...new Set(s.lesson_dates.map((t) => isoDate(t)))].filter((d) => new Date(`${d}T12:00:00`).getTime() <= now + 7 * 864e5);
   const { el, close } = sheet(
-    title,
+    mark ? `${s.name} · ${shortDate(mark.date)}` : `${s.name} · урок без оплаты`,
     `<form id="f-mark">
-      ${
-        dates.length
-          ? `<div class="small muted" style="margin-bottom:6px">Уроки по расписанию:</div><div class="chips" id="mark-dates">${dates
-              .map((d) => `<button type="button" class="chip ${used.has(d) ? 'used' : ''}" data-d="${d}">${shortDate(d)}${new Date(`${d}T12:00:00`).getTime() > now ? ' · будет' : ''}</button>`)
-              .join('')}</div>`
-          : ''
-      }
+      ${dates.length ? `<div class="chips" id="mark-dates">${dates.map((d) => `<button type="button" class="chip" data-d="${d}">${shortDate(d)}</button>`).join('')}</div>` : ''}
       <label class="field"><span>Дата урока</span><input class="input" type="date" name="date" required value="${mark ? mark.date : isoDate(now)}"></label>
-      <button class="btn block big" type="submit">${mark ? 'Сохранить дату' : debt ? 'Записать в «не оплачено»' : '✓ Закрасить'}</button>
+      <button class="btn block big" type="submit">${mark ? 'Сохранить дату' : 'Записать в долг'}</button>
     </form>
-    ${mark ? `<button class="btn danger block mt" data-a="clear">${mark.payment_id ? 'Снять отметку (кружок станет пустым)' : 'Удалить из «не оплачено»'}</button>` : ''}`,
+    ${mark ? `<button class="btn danger block mt" data-a="clear">${mark.payment_id ? 'Снять галочку' : 'Удалить из долга'}</button>` : ''}`,
   );
   $('#mark-dates', el)?.addEventListener('click', (e) => {
     const c = e.target.closest('[data-d]');
@@ -1644,32 +1642,29 @@ function openMarkSheet(s, { paymentId = null, mark = null, debt = false } = {}) 
   });
   onSubmit($('#f-mark', el), async (f) => {
     if (mark) await api(`/marks/${mark.id}`, { method: 'PATCH', body: { date: f.date } });
-    else await api('/marks', { method: 'POST', body: { student_id: s.id, date: f.date, payment_id: paymentId, debt } });
+    else await api('/marks', { method: 'POST', body: { student_id: s.id, date: f.date, debt } });
     close();
-    toast(mark ? 'Дата изменена ✓' : debt ? 'Записано: не оплачено' : `✓ ${shortDate(f.date)}`);
+    toast(mark ? 'Дата изменена ✓' : 'Записано в долг');
     render();
   });
   el.addEventListener('click', async (e) => {
-    if (e.target.closest('[data-a=clear]')) {
-      try {
-        await api(`/marks/${mark.id}`, { method: 'DELETE' });
-        close();
-        toast('Отметка снята');
-        render();
-      } catch (err) {
-        if (!(err instanceof AuthError)) toast(err.message);
-      }
+    if (!e.target.closest('[data-a=clear]')) return;
+    try {
+      await api(`/marks/${mark.id}`, { method: 'DELETE' });
+      close();
+      toast('Отметка снята');
+      render();
+    } catch (err) {
+      if (!(err instanceof AuthError)) toast(err.message);
     }
   });
 }
 
 async function pagePayments() {
-  setHeader({ title: 'Оплаты' });
+  setHeader({ title: 'Оплаты', action: `<a class="btn secondary" style="min-height:38px;padding:6px 12px" href="#/payments-import">📋 Из заметок</a>` });
   setFab('Оплата', () => openPaymentSheet(null));
   const { students } = await api('/payments-board');
   const totalDebt = students.reduce((a, s) => a + s.debt_sum, 0);
-  const debtors = students.filter((s) => s.debt_count).length;
-  const prepaid = students.filter((s) => s.prepaid).length;
   let filter = 'all';
   const expanded = new Set();
 
@@ -1678,27 +1673,22 @@ async function pagePayments() {
     const list = students
       .filter((s) => (filter === 'debt' ? s.debt_count : filter === 'prepaid' ? s.prepaid : true))
       .filter((s) => !q || s.name.toLowerCase().includes(q))
-      // Сначала должники, потом с предоплатой, потом остальные
-      .sort((a, b) => b.debt_count - a.debt_count || (b.prepaid > 0) - (a.prepaid > 0) || (b.payments.length > 0) - (a.payments.length > 0) || a.name.localeCompare(b.name, 'ru'));
-    $('#pay-list').innerHTML = list.length
-      ? list.map((s) => payCard(s, { expanded: expanded.has(s.id) })).join('')
-      : '<div class="card empty">Никого не найдено</div>';
+      // Сначала те, у кого есть оплаты или долг, по алфавиту — как в заметке
+      .sort((a, b) => (b.payments.length + b.debts.length > 0) - (a.payments.length + a.debts.length > 0) || a.name.localeCompare(b.name, 'ru'));
+    $('#pay-list').innerHTML = list.length ? list.map((s) => noteBlock(s, { expanded: expanded.has(s.id) })).join('') : '<div class="empty">Никого не найдено</div>';
   };
 
   $('#view').innerHTML = `
-    <div class="stats three">
-      <div class="stat"><div class="stat-value red-text">${money(totalDebt)}</div><div class="stat-label">не оплачено</div></div>
-      <div class="stat"><div class="stat-value">${debtors}</div><div class="stat-label">должны</div></div>
-      <div class="stat"><div class="stat-value">${prepaid}</div><div class="stat-label">оплатили наперёд</div></div>
+    <div class="note-top">
+      <div class="chips" id="pay-filter" style="margin:0">
+        <button class="chip on" data-f="all">Все</button>
+        <button class="chip" data-f="debt">Долг${totalDebt ? ` · ${money(totalDebt)}` : ''}</button>
+        <button class="chip" data-f="prepaid">Наперёд</button>
+      </div>
+      <label class="search" style="margin:10px 0 0">${icon('search')}<input class="input" type="search" placeholder="Поиск" id="q" autocomplete="off"></label>
     </div>
-    <div class="chips mt" id="pay-filter">
-      <button class="chip on" data-f="all">Все</button>
-      <button class="chip" data-f="debt">Есть долг</button>
-      <button class="chip" data-f="prepaid">Наперёд</button>
-    </div>
-    <label class="search">${icon('search')}<input class="input" type="search" placeholder="Поиск по имени" id="q" autocomplete="off"></label>
-    <div id="pay-list" class="row-gap"></div>
-    <p class="small muted" style="text-align:center">Нажми на пустой кружок, чтобы закрасить его и вписать дату урока.<br>✓ — проведён и оплачен · ○ — оплачен, ещё не проведён · ✗ — не оплачен</p>`;
+    <div id="pay-list" class="notes"></div>
+    <p class="small muted" style="text-align:center">Тап по пустому кружку — урок сегодня ✓. Тап по галочке — поменять дату.</p>`;
   draw();
 
   $('#q').oninput = draw;
@@ -1711,37 +1701,184 @@ async function pagePayments() {
   };
   const byId = (id) => students.find((x) => x.id === Number(id));
   $('#view').onclick = async (e) => {
-    const more = e.target.closest('[data-more]');
-    if (more) {
-      expanded.add(Number(more.dataset.more));
-      return draw();
-    }
-    const fill = e.target.closest('[data-fill]');
-    if (fill) return openMarkSheet(byId(fill.dataset.sid), { paymentId: Number(fill.dataset.fill) });
-    const mk = e.target.closest('[data-mark]');
-    if (mk) {
-      const s = byId(mk.dataset.sid);
-      const mark = [...s.payments.flatMap((p) => p.marks), ...s.debts].find((m) => m.id === Number(mk.dataset.mark));
-      return openMarkSheet(s, { mark });
-    }
-    const debt = e.target.closest('[data-debt]');
-    if (debt) return openMarkSheet(byId(debt.dataset.debt), { debt: true });
-    const del = e.target.closest('[data-del-pay]');
-    if (del) {
-      if (!confirm(`Убрать оплату ${del.dataset.label}? Закрашенные в ней уроки перейдут в «не оплачено».`)) return;
-      try {
+    try {
+      const more = e.target.closest('[data-more]');
+      if (more) {
+        expanded.add(Number(more.dataset.more));
+        return draw();
+      }
+      // Одно нажатие: пустой кружок → урок сегодня
+      const fill = e.target.closest('[data-fill]');
+      if (fill) {
+        fill.disabled = true;
+        fill.classList.replace('empty', 'done');
+        fill.querySelector('.nl-c').textContent = '✓';
+        await api('/marks', { method: 'POST', body: { student_id: Number(fill.dataset.sid), payment_id: Number(fill.dataset.fill), date: isoDate(Date.now()) } });
+        toast(`✓ ${shortDate(Date.now())} — если урок был в другой день, нажми на галочку`);
+        return render();
+      }
+      const mk = e.target.closest('[data-mark]');
+      if (mk) {
+        const s = byId(mk.dataset.sid);
+        const mark = [...s.payments.flatMap((p) => p.marks), ...s.debts].find((m) => m.id === Number(mk.dataset.mark));
+        return openMarkSheet(s, { mark });
+      }
+      const debt = e.target.closest('[data-debt]');
+      if (debt) return openMarkSheet(byId(debt.dataset.debt), { debt: true });
+      const del = e.target.closest('[data-del-pay]');
+      if (del) {
+        if (!confirm(`Убрать оплату ${del.dataset.label}? Отмеченные в ней уроки перейдут в долг.`)) return;
         await api(`/payments/${del.dataset.delPay}`, { method: 'DELETE' });
         toast('Оплата убрана');
-        render();
-      } catch (err) {
-        if (!(err instanceof AuthError)) toast(err.message);
+        return render();
       }
+      const pay = e.target.closest('[data-pay]');
+      if (pay) {
+        const s = byId(pay.dataset.pay);
+        openPaymentSheet({ id: s.id, name: s.name }, null, { price: s.price });
+      }
+    } catch (err) {
+      if (!(err instanceof AuthError)) toast(err.message);
+    }
+  };
+}
+
+// ───────── Перенос из заметок ─────────
+// Правила как в её заметке: ✓ + дата = оплачено; номер + дата без ✓ = долг; номер без даты = оплачено наперёд.
+// Если при копировании галочки потерялись — панель угадывает и даёт поправить одним нажатием.
+function parseNotes(text) {
+  const today = new Date();
+  const toIso = (dd, mm) => {
+    let y = today.getFullYear();
+    const d = new Date(y, mm - 1, dd);
+    if (d.getTime() > today.getTime() + 60 * 864e5) y -= 1; // «17.10» в январе — прошлый год
+    return `${y}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+  };
+  const students = [];
+  let cur = null;
+  for (const raw of String(text).split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const m = line.match(/^(?:[-*•]\s*)?(\[[ xX]\]|✓|✔|☑|✅|☑️|✔️|\+|○|◦|◯|☐|⚪|□)?\s*(\d{1,3})?\s*(?:[-–—.)]\s*)?(\d{1,2})?[./]?(\d{1,2})?\s*$/);
+    const hasNum = m && m[2] && !m[4];
+    if (!m || (!m[2] && !m[3])) {
+      // строка без номера и даты — имя ученика (заголовок «Оплаты» пропускаем)
+      if (/^оплат/i.test(line) || !/[a-zа-яёіїєґ]/i.test(line)) continue;
+      cur = { name: line.replace(/[:\s]+$/, ''), items: [] };
+      students.push(cur);
+      continue;
+    }
+    if (!cur) continue;
+    const marker = m[1] ?? '';
+    const checked = /x|✓|✔|☑|✅|\+/i.test(marker);
+    const unchecked = /\[ \]|○|◦|◯|☐|⚪|□/.test(marker);
+    let num = null, date = null;
+    if (m[3] && m[4]) {
+      // «1 - 17.10» или «17.10»
+      num = m[2] ? Number(m[2]) : null;
+      date = toIso(Number(m[3]), Number(m[4]));
+    } else {
+      num = Number(m[2] ?? m[3]);
+    }
+    cur.items.push({ num, date, checked, unchecked, marker: !!marker });
+  }
+  // Разбить на «серии» (нумерация начинается заново с 1) и понять, что это: оплата или долг
+  for (const s of students) {
+    const runs = [];
+    let run = null, prev = 0;
+    for (const it of s.items) {
+      if (!run || (it.num !== null && it.num <= prev)) {
+        run = { items: [] };
+        runs.push(run);
+      }
+      run.items.push(it);
+      if (it.num !== null) prev = it.num;
+    }
+    s.runs = runs.map((r, i) => {
+      const dated = r.items.filter((x) => x.date);
+      const bare = r.items.filter((x) => !x.date).length;
+      let type;
+      if (bare) type = 'package';
+      else if (r.items.some((x) => x.marker)) type = dated.every((x) => x.checked) ? 'package' : 'debt';
+      else type = i === runs.length - 1 ? 'debt' : 'package'; // галочки потерялись: последняя серия с датами — долг
+      return { type, dates: dated.map((x) => x.date), empty: bare, guessed: !bare && !r.items.some((x) => x.marker) };
+    });
+    delete s.items;
+  }
+  return students.filter((s) => s.runs.length);
+}
+
+async function pagePaymentsImport() {
+  setHeader({ title: 'Перенос из заметок', back: '#/payments' });
+  const { students: known } = await api('/students');
+  const names = new Set(known.filter((s) => !s.archived).map((s) => s.name.trim().toLowerCase()));
+  $('#view').innerHTML = `
+    <div class="card small">Открой заметку «Оплаты» → выдели всё → «Скопировать» → вставь сюда. Панель сама разберёт:
+      <b>✓ с датой</b> — оплачено, <b>номер с датой без ✓</b> — долг, <b>номер без даты</b> — оплачено наперёд.</div>
+    <textarea class="input tpl mt" id="notes" spellcheck="false" placeholder="Вероника&#10;✓ 1 - 17.10&#10;✓ 2 - 24.10&#10;3&#10;4&#10;&#10;Дарья&#10;1 - 03.10&#10;2 - 05.10"></textarea>
+    <div id="imp-preview"></div>`;
+  const ta = $('#notes');
+  let parsed = [];
+
+  const runHtml = (r, si, ri) => `<div class="imp-run">
+      <div>${
+        r.type === 'debt'
+          ? `<b class="red-text">Долг · ${lessonsWord(r.dates.length)}</b>`
+          : `<b>Оплата · ${lessonsWord(r.dates.length + r.empty)}</b> <span class="muted">(${r.dates.length} проведено${r.empty ? `, ${r.empty} наперёд` : ''})</span>`
+      }
+        <div class="small muted">${r.dates.map((d) => shortDate(d)).join(', ') || '—'}</div></div>
+      ${r.empty ? '' : `<button class="chip ${r.guessed ? 'guess' : ''}" data-flip="${si}:${ri}">${r.type === 'debt' ? 'это оплачено?' : 'это долг?'}</button>`}
+    </div>`;
+
+  // Превью рисуется из parsed (ручные переключения «оплата/долг» сохраняются)
+  const renderPreview = () => {
+    if (!parsed.length) {
+      $('#imp-preview').innerHTML = ta.value.trim() ? '<div class="empty small">Не нашёл учеников. Каждый ученик — имя отдельной строкой, ниже его уроки.</div>' : '';
       return;
     }
-    const pay = e.target.closest('[data-pay]');
-    if (pay) {
-      const s = byId(pay.dataset.pay);
-      openPaymentSheet({ id: s.id, name: s.name }, null, { price: s.price });
+    const replace = $('#imp-replace')?.checked ?? true;
+    $('#imp-preview').innerHTML = `
+      <div class="section-title">Что поняла панель · ${parsed.length} ${plural(parsed.length, 'ученик', 'ученика', 'учеников')}</div>
+      <div class="notes">${parsed
+        .map(
+          (s, si) => `<section class="pnote"><div class="note-head"><b class="note-name">${esc(s.name)}</b>
+            ${names.has(s.name.trim().toLowerCase()) ? '' : '<span class="badge accent">новый ученик</span>'}</div>
+            ${s.runs.map((r, ri) => runHtml(r, si, ri)).join('')}</section>`,
+        )
+        .join('')}</div>
+      <p class="small muted">Если галочки при копировании потерялись, панель угадала «оплата или долг» — проверь жёлтые кнопки.</p>
+      <label class="switch-row card mt" style="padding:12px 14px"><div><b>Заменить</b><small>Удалить оплаты, которые уже есть у этих учеников в панели, и записать заново</small></div>
+        <span class="switch"><input type="checkbox" id="imp-replace" ${replace ? 'checked' : ''}><span></span></span></label>
+      <div class="save-bar"><button class="btn block big" id="imp-go">Перенести в панель</button></div>`;
+  };
+
+  ta.addEventListener('input', () => {
+    ta.style.height = 'auto';
+    ta.style.height = Math.max(200, ta.scrollHeight + 4) + 'px';
+    parsed = parseNotes(ta.value);
+    renderPreview();
+  });
+
+  $('#view').onclick = async (e) => {
+    const flip = e.target.closest('[data-flip]');
+    if (flip) {
+      const [si, ri] = flip.dataset.flip.split(':').map(Number);
+      const r = parsed[si].runs[ri];
+      r.type = r.type === 'debt' ? 'package' : 'debt';
+      r.guessed = false;
+      return renderPreview();
+    }
+    if (e.target.closest('#imp-go')) {
+      const btn = $('#imp-go');
+      btn.disabled = true;
+      try {
+        const r = await api('/import-payments', { method: 'POST', body: { students: parsed, replace: $('#imp-replace').checked } });
+        toast(`Перенесено: оплат ${r.packages}, отмеченных уроков ${r.marks}, долгов ${r.debts}${r.created ? `, новых учеников ${r.created}` : ''}`);
+        location.hash = '#/payments';
+      } catch (err) {
+        if (!(err instanceof AuthError)) toast(err.message);
+        btn.disabled = false;
+      }
     }
   };
 }
@@ -1973,8 +2110,8 @@ function paint(root = document) {
     r.dataset.c = '1';
     r.style.setProperty('--uc', colorOf(n));
   });
-  root.querySelectorAll('.pay-card:not([data-c])').forEach((c) => {
-    const n = c.querySelector('.pay-name')?.textContent;
+  root.querySelectorAll('.pay-card:not([data-c]), .pnote:not([data-c])').forEach((c) => {
+    const n = c.querySelector('.pay-name, .note-name')?.textContent;
     if (!n) return;
     c.dataset.c = '1';
     c.style.setProperty('--uc', colorOf(n));
