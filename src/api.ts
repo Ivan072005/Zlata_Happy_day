@@ -1,7 +1,7 @@
 import { checkPassword, clearSessionCookie, isAuthed, makeSessionCookie } from './auth';
 import * as db from './db';
 import { lessonStatus, notifyLessonOpen, wordsUsed } from './lessons';
-import { allocate, balance, ensureWeek, getTemplate, getWeek, norm, parse, removeFromSchedules, resetWeek, saveTemplate, saveWeek, type ClassRow } from './schedule';
+import { allocate, balance, ensureWeek, mergeDuplicateStudents, getTemplate, getWeek, norm, parse, removeFromSchedules, resetWeek, saveTemplate, saveWeek, type ClassRow } from './schedule';
 import { absorbDebts, migrateMarks, paymentWithFreeSlot, studentPrice, summary, SUMMARY_SQL } from './marks';
 import { classKey, ledger, migrateLedger } from './ledger';
 import { tg } from './telegram';
@@ -77,6 +77,7 @@ async function migrate(env: Env) {
   if (migrated) return;
   await migrateMarks(env);
   await migrateLedger(env);
+  await mergeDuplicateStudents(env);
   migrated = true;
 }
 

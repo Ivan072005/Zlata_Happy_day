@@ -134,7 +134,7 @@ export function parseSchedule(text, defaultMinutes = 60) {
       return;
     }
     items.push({
-      day, start, end, kind: 'lesson', name: p[1].trim().replace(/[,;:]+$/, ''), price: Number(p[2]),
+      day, start, end, kind: 'lesson', name: p[1].replace(/[\u200B-\u200F\u2060\u00AD\uFE0E\uFE0F]/g, '').trim().replace(/[,;:]+$/, ''), price: Number(p[2]),
       status: mark.status, cancelled: mark.status !== 'ok', to: mark.to, from: mark.from, note, line,
     });
   });

@@ -1067,8 +1067,16 @@ function placeLesson(lines, items, day, startMin, durMin, lessonText, skipLine =
   insertLine(lines, items, day, fromMinutesStr(startMin), lessonText);
 }
 
+/** Когда ученик занимается по постоянному графику: «пн 14:00, ср 15:00» — чтобы отличать одинаковые имена. */
+let tplNames = [];
+const whenOf = (name) =>
+  tplNames
+    .filter((i) => i.name === name)
+    .map((i) => `${DAY_SHORT[i.day]} ${i.start.replace(/^0/, '')}`)
+    .join(', ');
 function studentsDatalist() {
-  return `<datalist id="students-dl">${schedStudents.map((s) => `<option value="${esc(s.name)}">`).join('')}</datalist>`;
+  const names = [...new Set(schedStudents.map((s) => s.name))];
+  return `<datalist id="students-dl">${names.map((n) => `<option value="${esc(n)}" label="${esc(whenOf(n) || 'нет в постоянном графике')}">`).join('')}</datalist>`;
 }
 
 function lessonFields(it, { withDay = false } = {}) {
@@ -1126,7 +1134,7 @@ async function resolveName(d, day, start, typed) {
     let done = false;
     const { el, close } = sheet(
       `Кто это — ${esc(name)}?`,
-      `<div class="big-actions">${opts.map((n) => `<button class="btn ghost big block" data-n="${esc(n)}">${esc(n)}</button>`).join('')}
+      `<div class="big-actions">${opts.map((n) => `<button class="btn ghost big block" data-n="${esc(n)}">${esc(n)}<span class="small muted" style="font-weight:500;margin-left:8px">${esc(whenOf(n) || 'нет в постоянном')}</span></button>`).join('')}
         ${same.includes(name) ? '' : `<button class="btn ghost block" data-n="${esc(name)}">＋ Новый ученик «${esc(name)}»</button>`}</div>`,
     );
     el.addEventListener('click', (e) => {
@@ -1593,6 +1601,7 @@ function openSimpleLesson(d, it, group) {
 async function pageSchedule(week) {
   const [d, st] = await Promise.all([api(`/week${week ? `?week=${week}` : ''}`), api('/students')]);
   schedStudents = st.students.filter((s) => !s.archived);
+  tplNames = d.tpl_names ?? [];
   setHeader({
     title: 'Расписание',
     action: `<a class="btn secondary" style="min-height:38px;padding:6px 12px" href="#/template">📋 Постоянный<span class="hide-sm"> график</span></a>`,

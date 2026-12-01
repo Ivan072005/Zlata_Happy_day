@@ -46,7 +46,44 @@ export async function getTemplate(env: Env) {
   return env.DB.prepare('SELECT * FROM templates ORDER BY id DESC LIMIT 1').first<{ id: number; text: string; created_at: number }>();
 }
 
-export const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ').replace(/ё/g, 'е');
+// Латинские буквы, которые выглядят как русские (набрали не на той раскладке)
+const LOOKALIKE: Record<string, string> = { a: 'а', c: 'с', e: 'е', o: 'о', p: 'р', x: 'х', y: 'у', k: 'к', m: 'м', t: 'т', h: 'н', b: 'в' };
+/** Имя для сравнения: без невидимых символов (хвосты от стёртых эмодзи), регистра, «ё», латинских двойников. */
+export const norm = (s: string) => {
+  let t = cleanName(s).toLowerCase().replace(/ё/g, 'е');
+  if (/[а-я]/.test(t)) t = t.replace(/[acepoxykmthb]/g, (ch) => LOOKALIKE[ch]);
+  return t;
+};
+/** Убрать невидимые символы и лишние пробелы. */
+export const cleanName = (s: string) => s.replace(/[\u200B-\u200F\u2060\u00AD\uFE0E\uFE0F]/g, '').replace(/\s+/g, ' ').trim();
+
+/** Склеить учеников, которые на самом деле один человек (имена отличаются только невидимыми символами). */
+export async function mergeDuplicateStudents(env: Env) {
+  const { results } = await env.DB.prepare('SELECT s.id, s.name, (SELECT COUNT(*) FROM classes c WHERE c.student_id = s.id) AS n FROM students s ORDER BY s.id').all<{ id: number; name: string; n: number }>();
+  const groups = new Map<string, typeof results>();
+  for (const r of results) {
+    const k = norm(r.name);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k)!.push(r);
+  }
+  for (const g of groups.values()) {
+    if (g.length < 2) continue;
+    // остаётся тот, у кого имя «чистое», иначе у кого больше уроков
+    g.sort((a, b) => Number(cleanName(b.name) === b.name) - Number(cleanName(a.name) === a.name) || b.n - a.n || a.id - b.id);
+    const keep = g[0];
+    for (const d of g.slice(1)) {
+      await env.DB.batch([
+        ...['classes', 'payments', 'past_lessons', 'lesson_marks', 'messages', 'sessions', 'lessons'].map((t) =>
+          env.DB.prepare(`UPDATE ${t} SET student_id = ? WHERE student_id = ?`).bind(keep.id, d.id),
+        ),
+        env.DB.prepare("UPDATE payments SET class_key = ? || substr(class_key, instr(class_key, '|')) WHERE class_key LIKE ? || '|%'").bind(keep.id, d.id),
+        env.DB.prepare("UPDATE OR IGNORE cancel_charges SET class_key = ? || substr(class_key, instr(class_key, '|')) WHERE class_key LIKE ? || '|%'").bind(keep.id, d.id),
+        env.DB.prepare('DELETE FROM students WHERE id = ?').bind(d.id),
+      ]);
+    }
+    if (cleanName(keep.name) !== keep.name) await env.DB.prepare('UPDATE students SET name = ? WHERE id = ?').bind(cleanName(keep.name), keep.id).run();
+  }
+}
 
 /** Имя → ученик (только активные). */
 async function studentMap(env: Env): Promise<Map<string, number>> {
