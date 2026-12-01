@@ -722,6 +722,22 @@ route('POST', '/import-notes/undo', async (env, _req, _p, body) => {
   return json({ ok: true });
 });
 
+/**
+ * Начать с чистого листа: стереть графики, недели, уроки, оплаты и учеников.
+ * Ученики, которые уже подключили Telegram-бота, остаются (иначе их ссылки перестанут работать) — без уроков и оплат.
+ */
+route('POST', '/reset-all', async (env) => {
+  const gone = "(SELECT id FROM students WHERE tg_id IS NULL)";
+  await env.DB.batch([
+    ...['messages', 'sessions', 'lessons'].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE student_id IN ${gone}`)),
+    ...['templates', 'week_texts', 'class_weeks', 'classes', 'payments', 'lesson_marks', 'cancel_charges', 'past_lessons'].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+    env.DB.prepare("DELETE FROM settings WHERE key = 'pay_from'"),
+    env.DB.prepare('DELETE FROM students WHERE tg_id IS NULL'),
+  ]);
+  const left = await env.DB.prepare('SELECT COUNT(*) AS n FROM students').first<{ n: number }>();
+  return json({ ok: true, kept: left?.n ?? 0 });
+});
+
 /** Стереть все оплаты и отметки (график и ученики остаются). */
 route('POST', '/wipe-payments', async (env) => {
   // Стереть оплаты и начать учёт с этого момента — иначе все прошедшие уроки снова стали бы «не оплачено»

@@ -2269,6 +2269,13 @@ async function pageSettings() {
       <button class="btn danger block" data-action="wipe">Стереть все оплаты</button>
     </div>
 
+    <div class="section-title">Начать с чистого листа</div>
+    <div class="card">
+      <p style="margin:0 0 10px" class="small">Стереть всё: постоянный график, все недели, уроки, оплаты, долги и учеников. После этого вставь постоянный график заново.
+        Ученики, которые уже подключили Telegram-бота, останутся (без уроков и оплат).</p>
+      <button class="btn danger block" data-action="reset-all">🗑 Стереть всё и начать заново</button>
+    </div>
+
     <div class="section-title">Практика с ботом</div>
     <a class="card row" href="#/topics" style="min-height:0">
       <div class="row-main"><div class="row-title">📚 Темы для практики</div><div class="row-sub">Сценарии и слова для разговоров с ботом</div></div>
@@ -2341,6 +2348,13 @@ async function pageSettings() {
         if (!confirm('Стереть ВСЕ оплаты и долги? Учёт начнётся с этой минуты. Это нельзя отменить. Расписание и ученики останутся.')) return;
         await api('/wipe-payments', { method: 'POST' });
         toast('Оплаты очищены — учёт с сегодняшнего дня');
+      } else if (a === 'reset-all') {
+        const ok = prompt('Будет стёрто ВСЁ: графики, недели, оплаты, долги, ученики. Отменить нельзя.\n\nЧтобы подтвердить, напиши: СБРОС');
+        if (ok === null) return;
+        if (ok.trim().toUpperCase() !== 'СБРОС') return toast('Не стёрто — нужно написать СБРОС');
+        await api('/reset-all', { method: 'POST' });
+        toast('Всё стёрто. Вставь постоянный график');
+        location.hash = '#/template';
       } else if (a === 'logout') {
         await api('/logout', { method: 'POST' });
         renderLogin();
