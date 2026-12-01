@@ -3,7 +3,7 @@
 // У каждой недели свой текст в том же формате, что и постоянный график.
 // Новая неделя начинается с копии постоянного графика; правки недели действуют только на неё.
 // Уроки (таблица classes) всегда пересобираются из текста недели.
-import { formatLine, parseSchedule } from '../public/parser.js';
+import { DAY_NAMES, formatLine, fromMinutes, parseSchedule, toMinutes } from '../public/parser.js';
 import type { Env } from './types';
 import { addWeeks, slotMs, weekKeyOf, weekRange } from './time';
 
@@ -155,16 +155,75 @@ export async function saveTemplate(env: Env, text: string, applyFrom: 'this' | '
   const startWeek = applyFrom === 'next' ? addWeeks(thisWeek, 1) : thisWeek;
   const { results } = await env.DB.prepare('SELECT week, edited FROM week_texts WHERE week >= ?').bind(startWeek).all<{ week: string; edited: number }>();
   const kept: string[] = [];
+  const merged: string[] = [];
+  // История постоянного графика: по ней видно, какие часы недели не трогали вручную
+  const hist = await env.DB.prepare('SELECT text FROM templates ORDER BY id DESC LIMIT 60').all<{ text: string }>();
+  const history = hist.results.map((r) => r.text);
   for (const w of results) {
     if (w.edited) {
-      kept.push(w.week);
+      // Неделю меняли вручную: новый график применяется к часам, которые не трогали; правки недели остаются
+      const cur = await env.DB.prepare('SELECT text FROM week_texts WHERE week = ?').bind(w.week).first<{ text: string }>();
+      const next = cur ? mergeWeek(cur.text, text, history) : null;
+      if (next !== null) {
+        await env.DB.prepare('UPDATE week_texts SET text = ?, updated_at = ? WHERE week = ?').bind(next, Date.now(), w.week).run();
+        await rebuildWeek(env, w.week, next, students);
+        merged.push(w.week);
+      } else kept.push(w.week);
       continue;
     }
     await env.DB.prepare('UPDATE week_texts SET text = ?, updated_at = ? WHERE week = ?').bind(text, Date.now(), w.week).run();
     await rebuildWeek(env, w.week, text, students);
   }
   await getWeek(env, startWeek);
-  return { created, kept, lessons: items.filter((i) => i.kind === 'lesson').length };
+  return { created, kept, merged, lessons: items.filter((i) => i.kind === 'lesson').length };
+}
+
+/** Часы графика: «день|время» → строки этого часа. Свободные диапазоны раскладываются по часам. */
+function slotLines(text: string) {
+  const out = new Map<string, string[]>();
+  const add = (k: string, line: string) => {
+    if (!out.has(k)) out.set(k, []);
+    out.get(k)!.push(line);
+  };
+  for (const it of parseSchedule(text).items as Slot[]) {
+    if (it.kind === 'lesson') add(`${it.day}|${it.start}`, formatLine(it));
+    else
+      for (let m = toMinutes(it.start); m < toMinutes(it.end); m += 60) {
+        const h = fromMinutes(m);
+        add(`${it.day}|${h}`, it.kind === 'busy' ? `${h} занято` : h);
+      }
+  }
+  return out;
+}
+const sig = (lines?: string[]) => (lines ?? []).map((l) => l.toLowerCase().replace(/\s+/g, ' ').replace(/ё/g, 'е')).sort().join('\n');
+
+/**
+ * Перенести новый постоянный график в неделю, изменённую вручную.
+ * Час, который в неделе такой же, как был в каком-то из постоянных графиков, берётся из нового.
+ * Час, изменённый вручную (отмена, замена, перенос, вписанное имя), остаётся как есть.
+ * Возвращает новый текст или null, если менять нечего.
+ */
+export function mergeWeek(weekText: string, newTpl: string, history: string[]): string | null {
+  const W = slotLines(weekText);
+  const N = slotLines(newTpl);
+  const H = history.map(slotLines);
+  const out = new Map<string, string[]>();
+  let changed = false;
+  for (const k of new Set([...W.keys(), ...N.keys()])) {
+    const w = sig(W.get(k));
+    const untouched = H.some((h) => sig(h.get(k)) === w);
+    const lines = untouched ? N.get(k) ?? [] : W.get(k) ?? [];
+    if (sig(lines) !== w) changed = true;
+    if (lines.length) out.set(k, lines);
+  }
+  if (!changed) return null;
+  const days: string[] = [];
+  for (let d = 0; d < 7; d++) {
+    const keys = [...out.keys()].filter((k) => k.startsWith(`${d}|`)).sort();
+    if (!keys.length) continue;
+    days.push([DAY_NAMES[d], ...keys.flatMap((k) => out.get(k)!.map((l) => l.replace(/^0(\d):/, '$1:')))].join('\n'));
+  }
+  return days.join('\n\n') + '\n';
 }
 
 export { addWeeks, weekKeyOf, weekRange };

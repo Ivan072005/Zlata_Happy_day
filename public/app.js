@@ -1773,7 +1773,7 @@ async function pageTextEditor(mode, week = null) {
         r = await api('/template', { method: 'PUT', body: { text: ta.value, apply, remove_missing: removeMissing } });
         msg = r.created.length ? `Сохранено. Новых учеников: ${r.created.length}` : 'График сохранён ✓';
         if (r.deleted) msg += `. Удалено везде: ${r.deleted}`;
-        else if (r.kept?.length) msg += `. Недели, изменённые вручную, не тронуты (${r.kept.length})`;
+        else if (r.merged?.length) msg += `. В изменённые вручную недели тоже внесено (их замены и отмены сохранены)`;
       }
       // Сохранено: сворачиваем текст, остаёмся на странице с обновлённым графиком
       for (const n of r.created ?? []) known.add(n.trim().toLowerCase().replace(/\s+/g, ' ').replace(/ё/g, 'е'));
