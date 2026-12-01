@@ -1089,10 +1089,61 @@ const lineFromForm = (f, extra = {}) => {
   return formatLine({ kind: 'lesson', start, end: fromMinutesStr(toMinutesStr(start) + Number(f.dur)), name: f.name.trim(), price: Number(f.price), ...extra });
 };
 
-/** Последняя цена ученика в этой неделе (для подсказки). */
+/** Последняя цена ученика в этой неделе или в постоянном графике (для подсказки). */
 function priceOf(d, name) {
   const n = name.trim().toLowerCase();
-  return d.items.find((i) => i.kind === 'lesson' && i.name.trim().toLowerCase() === n)?.price ?? '';
+  const b = baseName(name);
+  return (
+    d.items.find((i) => i.kind === 'lesson' && i.name.trim().toLowerCase() === n)?.price ??
+    (d.tpl_names ?? []).find((i) => i.name.trim().toLowerCase() === n)?.price ??
+    (d.tpl_names ?? []).find((i) => baseName(i.name) === b)?.price ??
+    ''
+  );
+}
+
+/** Имя без эмодзи и значков: «София🌸» → «софия». */
+const baseName = (s) => String(s).replace(/[^\p{L}\p{N}\s.'-]/gu, '').replace(/\s+/g, ' ').trim().toLowerCase().replace(/ё/g, 'е');
+
+/**
+ * Какой это ученик: «София» без значка → смотрим, какая София стоит в этот час в постоянном графике.
+ * Если непонятно — спрашиваем. Возвращает имя или null (передумали).
+ */
+async function resolveName(d, day, start, typed) {
+  const name = typed.trim();
+  const b = baseName(name);
+  const all = new Set([...(schedStudents ?? []).map((s) => s.name), ...(d.tpl_names ?? []).map((i) => i.name)]);
+  const same = [...all].filter((n) => baseName(n) === b).sort((x, y) => x.localeCompare(y, 'ru'));
+  const marked = (n) => /[^\p{L}\p{N}\s.'-]/u.test(n); // со значком/эмодзи
+  if (!same.length) return name; // новый человек
+  if (same.length === 1 && same[0] === name) return name; // такой один
+  if (marked(name) && same.includes(name)) return name; // написали точно, со значком
+  // по постоянному графику: кто в этот час
+  const here = (d.tpl_names ?? []).find((i) => i.day === day && i.start === start && baseName(i.name) === b);
+  if (here) return here.name;
+  const opts = same;
+  return new Promise((resolve) => {
+    let done = false;
+    const { el, close } = sheet(
+      `Кто это — ${esc(name)}?`,
+      `<div class="big-actions">${opts.map((n) => `<button class="btn ghost big block" data-n="${esc(n)}">${esc(n)}</button>`).join('')}
+        ${same.includes(name) ? '' : `<button class="btn ghost block" data-n="${esc(name)}">＋ Новый ученик «${esc(name)}»</button>`}</div>`,
+    );
+    el.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-n]');
+      if (!btn) return;
+      done = true;
+      close();
+      resolve(btn.dataset.n);
+    });
+    // закрыли окно без выбора
+    const obs = new MutationObserver(() => {
+      if (!document.body.contains(el) && !done) {
+        obs.disconnect();
+        resolve(null);
+      }
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+  });
 }
 
 /** Урок недели: всё редактируется, отмена с переносом. */
@@ -1270,8 +1321,11 @@ function openFreeItem(d, it) {
     ${it.line == null ? '' : it.kind === 'free' ? `<button class="btn ghost block mt" data-a="busy">Отметить как занятое</button>` : `<button class="btn ghost block mt" data-a="unbusy">Сделать свободным</button>`}`,
   );
   const nameInput = $('[name=name]', el), priceInput = $('[name=price]', el);
-  nameInput.addEventListener('change', () => {
-    if (!priceInput.value) priceInput.value = priceOf(d, nameInput.value);
+  // цена подставляется сразу, пока пишешь имя (а не при переходе в поле цены — иначе цена склеивалась)
+  let auto = true;
+  priceInput.addEventListener('input', () => (auto = false));
+  nameInput.addEventListener('input', () => {
+    if (auto) priceInput.value = priceOf(d, nameInput.value);
   });
   onSubmit($('#f-free', el), async (f) => {
     const s = toMinutesStr(f.start.slice(0, 5)), e = s + Number(f.dur);
@@ -1319,11 +1373,17 @@ function openAddItem(d) {
     </form>`,
   );
   const nameInput = $('[name=name]', el), priceInput = $('[name=price]', el);
-  nameInput.addEventListener('change', () => {
-    if (!priceInput.value) priceInput.value = priceOf(d, nameInput.value);
+  // цена подставляется сразу, пока пишешь имя (а не при переходе в поле цены — иначе цена склеивалась)
+  let auto = true;
+  priceInput.addEventListener('input', () => (auto = false));
+  nameInput.addEventListener('input', () => {
+    if (auto) priceInput.value = priceOf(d, nameInput.value);
   });
   onSubmit($('#f-add', el), async (f) => {
     const start = f.start.slice(0, 5);
+    const who = await resolveName(d, Number(f.day), start, f.name);
+    if (!who) return;
+    f.name = who;
     const busy = d.items.filter((x) => isActive(x) && x.day === Number(f.day) && toMinutesStr(x.start) <= toMinutesStr(start) && toMinutesStr(x.end) > toMinutesStr(start));
     if (busy.length && !confirm(`${['В понедельник', 'Во вторник', 'В среду', 'В четверг', 'В пятницу', 'В субботу', 'В воскресенье'][Number(f.day)]} в ${start} уже записан(а) ${busy.map((x) => x.name).join(', ')}.\n\nВсё равно записать в это же время?`)) return;
     await saveWeekLines(
@@ -1395,6 +1455,9 @@ function openSimpleFree(d, it) {
   name.addEventListener('input', fillPrice);
   onSubmit($('#f-sf', el), async (f) => {
     const at = f.at || it.start;
+    const who = await resolveName(d, it.day, at, f.name);
+    if (!who) return;
+    f.name = who;
     const s = toMinutesStr(at), e = s + 60;
     const winEnd = toMinutesStr(it.end);
     await saveWeekLines(
@@ -1448,6 +1511,8 @@ function openSimpleLesson(d, it, group) {
              <div class="replace-box"><button class="btn ghost big block" data-a="replace">↔ Заменить на другого</button></div>`
       }
     </div>
+    ${it.note ? `<p class="small" style="margin:8px 0 0">📝 ${esc(it.note)}</p>` : ''}
+    <button class="link-btn mt" data-a="note">📝 ${it.note ? 'Изменить заметку' : 'Заметка'}</button> ·
     <button class="link-btn mt" data-a="more">Ещё: перенести, время, цена…</button>`,
   );
   el.addEventListener('click', async (e) => {
@@ -1495,6 +1560,9 @@ function openSimpleLesson(d, it, group) {
           if (p) $('[name=price]', el).value = p;
         });
         onSubmit($('#f-rep', el), async (f) => {
+          const who = await resolveName(d, it.day, it.start, f.name);
+          if (!who) return;
+          f.name = who;
           await saveWeekLines(
             d,
             (lines) => {
@@ -1505,6 +1573,12 @@ function openSimpleLesson(d, it, group) {
           );
           close();
         });
+      } else if (a === 'note') {
+        const n = prompt('Заметка к уроку (например: оплачено 300)', it.note ?? '');
+        if (n === null) return;
+        const note = n.replace(/[()]/g, '').trim() || undefined;
+        await saveWeekLines(d, (lines) => (lines[it.line - 1] = formatLine({ ...it, note })), note ? '📝 Заметка сохранена' : 'Заметка убрана');
+        close();
       } else if (a === 'more') {
         close();
         openLessonItem(d, it);
@@ -1601,7 +1675,7 @@ async function pageSchedule(week) {
         const cls = !active ? (gone.some((x) => x.pay === 'unpaid') ? 'cancelled-row unpaid' : 'cancelled-row') : active.pay === 'unpaid' ? 'unpaid' : '';
         return `<div class="row sched ${cls}" data-line="${main.line}">
         <div class="sched-time"><b>${start}</b><span>${main.end}</span></div>
-        <div class="row-main"><div class="row-title">${names}</div><div class="row-sub">${active ? money(active.price) : `отменил(а) · ${isChargedCancel(main) ? money(main.price) : 'свободно'}`}${clash ? ' · <span class="amber-text">⚠ два урока в одно время</span>' : ''}</div></div>
+        <div class="row-main"><div class="row-title">${names}</div><div class="row-sub">${active ? `${money(active.price)}${active.note ? ` · 📝 ${esc(active.note)}` : ''}` : `отменил(а) · ${isChargedCancel(main) ? money(main.price) : 'свободно'}`}${clash ? ' · <span class="amber-text">⚠ два урока в одно время</span>' : ''}</div></div>
         <div class="row-end">${active ? PAY_CHIP[active.pay] ?? '' : ''}</div></div>`;
       };
       if (!actives.length) return row(null, gone);

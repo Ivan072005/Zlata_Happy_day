@@ -551,12 +551,15 @@ route('GET', '/week', async (env, req) => {
       })
     : [];
   const planned = results.filter((c) => c.status === 'planned');
+  const tpl = await getTemplate(env);
   return json({
     week,
     prev: addWeeks(week, -1),
     next: addWeeks(week, 1),
     current: weekKeyOf(Date.now()),
-    has_template: !!(await getTemplate(env)),
+    has_template: !!tpl,
+    // кто в какой час по постоянному графику — чтобы понять, какая это «София»
+    tpl_names: tpl ? parse(tpl.text).items.filter((i) => i.kind === 'lesson' && !i.cancelled).map((i) => ({ day: i.day, start: i.start, name: i.name, price: i.price })) : [],
     text: wt?.text ?? '',
     edited: !!wt?.edited,
     updated_at: wt?.updated_at ?? null,

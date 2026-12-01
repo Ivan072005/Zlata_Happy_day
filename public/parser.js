@@ -98,7 +98,7 @@ export function parseSchedule(text, defaultMinutes = 60) {
       errors.push({ line, text: raw, message: 'Неверное время' });
       return;
     }
-    const rest = m[5].trim();
+    let rest = m[5].trim();
     const busy = /^(занято|занята|перерыв|выходной|нерабочее|не работаю|busy|off)\b/i.test(rest);
 
     if (!rest || busy) {
@@ -111,6 +111,13 @@ export function parseSchedule(text, defaultMinutes = 60) {
       return;
     }
 
+    // Заметка в скобках в конце: «15:00 — 16:00 Иван 600 (оплачено 300)»
+    let note;
+    const nm = rest.match(/^(.*?)\s*\(([^()]*)\)\s*$/);
+    if (nm && nm[1]) {
+      note = nm[2].trim() || undefined;
+      rest = nm[1].trim();
+    }
     const p = rest.match(/^(.*?)[\s,]+(\d{1,6})\s*(?:грн\.?|₴|uah)?(?:\s*[-—,]?\s*((?:отмен|cancel|❌|перенос|с\s).*))?$/i);
     if (!p || !p[1].trim()) {
       errors.push({ line, text: raw, message: 'Укажи имя и цену, например «10:00 Мария 350»' });
@@ -128,7 +135,7 @@ export function parseSchedule(text, defaultMinutes = 60) {
     }
     items.push({
       day, start, end, kind: 'lesson', name: p[1].trim().replace(/[,;:]+$/, ''), price: Number(p[2]),
-      status: mark.status, cancelled: mark.status !== 'ok', to: mark.to, from: mark.from, line,
+      status: mark.status, cancelled: mark.status !== 'ok', to: mark.to, from: mark.from, note, line,
     });
   });
 
@@ -147,7 +154,7 @@ export function formatLine(it, defaultMinutes = 60) {
     else if (st === 'pending') mark = ' перенос';
     else if (st === 'moved' && it.to) mark = ` перенос → ${DAY_SHORT[it.to.day]} ${it.to.time}`;
     else if (it.from) mark = ` с ${DAY_SHORT[it.from.day]} ${it.from.time}`;
-    return `${it.start}${range} ${it.name} ${it.price}${mark}`;
+    return `${it.start}${range} ${it.name} ${it.price}${mark}${it.note ? ` (${it.note})` : ''}`;
   }
   if (it.kind === 'busy') return `${it.start}${range} занято`;
   return `${it.start}${range}`;
