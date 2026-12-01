@@ -1,24 +1,24 @@
 :root {
-  --bg: #eefaf6;
-  --surface: #ffffff;
-  --surface-2: #e3f5ef;
-  --text: #10302a;
-  --muted: #5b7a73;
-  --border: #cfe9e1;
-  --accent: #0fa89a;
-  --accent-soft: #d4f3ee;
+  --bg: #f3f2ee;
+  --surface: #fbfaf7;
+  --surface-2: #efeee9;
+  --text: #2e3035;
+  --muted: #72767c;
+  --border: #e3e1db;
+  --accent: #4f7d78;
+  --accent-soft: #e4ecea;
   --on-accent: #ffffff;
-  --green: #14a05a;
-  --green-soft: #dcf6e7;
-  --amber: #d98a00;
-  --amber-soft: #fff1d6;
-  --red: #e2504c;
-  --red-soft: #fde6e5;
-  --blue: #2c7be5;
-  --blue-soft: #e2eeff;
-  --gray-soft: #e6f2ee;
-  --shadow: 0 1px 2px rgba(16, 60, 50, .05), 0 1px 3px rgba(16, 60, 50, .07);
-  --shadow-lg: 0 12px 32px rgba(16, 60, 50, .18);
+  --green: #4f8f62;
+  --green-soft: #e5efe7;
+  --amber: #b38339;
+  --amber-soft: #f5ecdc;
+  --red: #c0605a;
+  --red-soft: #f6e5e3;
+  --blue: #5b7fa8;
+  --blue-soft: #e6ecf3;
+  --gray-soft: #ecebe6;
+  --shadow: 0 1px 2px rgba(40, 38, 32, .04), 0 1px 3px rgba(40, 38, 32, .05);
+  --shadow-lg: 0 12px 32px rgba(40, 38, 32, .14);
   --radius: 16px;
   --radius-sm: 10px;
   --tabbar-h: 64px;
@@ -358,7 +358,7 @@ textarea.tpl {
 .row.slot.free[data-line]:active { background: var(--accent-soft); }
 
 /* ───────── Чёткие линии таблиц ───────── */
-:root { --line: #c3e2d8; --line-strong: #9fd0c1; }
+:root { --line: #dedbd4; --line-strong: #c9c5bc; }
 .list { border: 1px solid var(--line-strong); }
 .row { border-bottom: 1px solid var(--line); }
 .row.sched .sched-time { align-self: stretch; display: flex; flex-direction: column; justify-content: center; padding-right: 12px; border-right: 1px solid var(--line); width: 64px; }
@@ -414,7 +414,7 @@ button.pl { font: inherit; color: inherit; background: var(--surface); cursor: p
 
 /* ───────── Мятная тема: цвета дней, учеников, плиток ───────── */
 :root {
-  --d0: #0fa89a; --d1: #2c7be5; --d2: #8a5cf6; --d3: #e2504c; --d4: #f08c00; --d5: #d6336c; --d6: #2f9e44;
+  --d0: #4f7d78; --d1: #5b7fa8; --d2: #8a76b5; --d3: #c0605a; --d4: #b38339; --d5: #b56a8f; --d6: #4f8f62;
 }
 .section-title.day { border-bottom-width: 3px; }
 .section-title.day > span:first-child { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; }
@@ -506,7 +506,7 @@ button.pl { font: inherit; color: inherit; background: var(--surface); cursor: p
 }
 .nl:last-child { border-bottom: 0; }
 .nl-c { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: 14px; font-weight: 900; }
-.nl.done .nl-c { background: #e8b400; color: #fff; }
+.nl.done .nl-c { background: var(--amber); color: #fff; }
 .nl.done .nl-t { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 4px; }
 .nl.empty .nl-c { border: 2px solid var(--line-strong); }
 .nl.empty { color: var(--muted); }
@@ -557,3 +557,16 @@ s.struck, .struck { text-decoration: line-through; text-decoration-thickness: 2p
 }
 .sel-bar .btn { flex: 1; }
 .sel-bar[hidden] { display: none; }
+
+/* Мятная светлая (по выбору в Настройках) */
+:root[data-light="mint"] {
+  --bg: #eefaf6; --surface: #ffffff; --surface-2: #e3f5ef; --text: #10302a; --muted: #5b7a73; --border: #cfe9e1;
+  --line: #c3e2d8; --line-strong: #9fd0c1;
+  --accent: #0fa89a; --accent-soft: #d4f3ee; --on-accent: #ffffff; --green: #14a05a; --green-soft: #dcf6e7;
+  --amber: #d98a00; --amber-soft: #fff1d6; --red: #e2504c; --red-soft: #fde6e5; --blue: #2c7be5; --blue-soft: #e2eeff;
+  --gray-soft: #e6f2ee;
+  --d0: #0fa89a; --d1: #2c7be5; --d2: #8a5cf6; --d3: #e2504c; --d4: #f08c00; --d5: #d6336c; --d6: #2f9e44;
+}
+/* В нейтральной теме кнопки без цветного свечения — спокойнее */
+:root:not([data-theme]):not([data-light]) .btn, :root:not([data-theme]):not([data-light]) .fab { box-shadow: var(--shadow) !important; }
+:root:not([data-theme]):not([data-light]) .tabbar a.on svg { filter: none; }

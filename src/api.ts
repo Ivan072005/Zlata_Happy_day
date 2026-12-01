@@ -500,7 +500,19 @@ route('PUT', '/template', async (env, _req, _p, body) => {
   const text = str(body.text, 20000) ?? '';
   const { errors } = parse(text);
   if (errors.length) return json({ error: `Есть ошибки в строках: ${errors.map((e) => e.line).join(', ')}`, errors }, { status: 400 });
-  return json(await saveTemplate(env, text, body.apply === 'next' ? 'next' : 'this'));
+  // Кого убрали из постоянного графика (были в старом, нет в новом)
+  const names = (t: string) => new Set(parse(t).items.filter((i) => i.kind === 'lesson' && i.name).map((i) => norm(i.name!)));
+  const old = await getTemplate(env);
+  const now = names(text);
+  const removed = old ? [...names(old.text)].filter((n) => !now.has(n)) : [];
+  const res = await saveTemplate(env, text, body.apply === 'next' ? 'next' : 'this');
+  // «Удалить везде»: убранные из графика ученики удаляются из всех недель, оплат и списка учеников
+  let deleted = 0;
+  if (body.remove_missing && removed.length) {
+    const { results } = await env.DB.prepare('SELECT id, name FROM students').all<{ id: number; name: string }>();
+    deleted = await deleteStudents(env, results.filter((r) => removed.includes(norm(r.name))).map((r) => r.id));
+  }
+  return json({ ...res, deleted });
 });
 
 route('GET', '/week', async (env, req) => {

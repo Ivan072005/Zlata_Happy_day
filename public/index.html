@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>English Bot · Панель</title>
   <meta name="description" content="Панель преподавателя: ученики, занятия и статистика">
-  <meta name="theme-color" content="#eefaf6">
+  <meta name="theme-color" content="#f3f2ee">
   <meta name="color-scheme" content="light dark">
   <script>
     try {
@@ -15,6 +15,7 @@
         document.documentElement.dataset.theme = 'dark';
         document.documentElement.dataset.dark = t;
       }
+      if (t === 'mint') document.documentElement.dataset.light = 'mint';
     } catch (e) {}
   </script>
   <meta name="apple-mobile-web-app-capable" content="yes">

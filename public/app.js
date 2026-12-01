@@ -1718,9 +1718,17 @@ async function pageTextEditor(mode, week = null) {
         msg = r.created.length ? `Неделя сохранена. Новые ученики: ${r.created.length}` : 'Неделя сохранена ✓';
       } else {
         const apply = $('#apply .on')?.dataset.v ?? 'this';
-        r = await api('/template', { method: 'PUT', body: { text: ta.value, apply } });
+        // Кого убрали из постоянного графика — предложить удалить везде
+        const namesOf = (t) => new Map(parseSchedule(t).items.filter((i) => i.kind === 'lesson').map((i) => [i.name.trim().toLowerCase().replace(/\s+/g, ' ').replace(/ё/g, 'е'), i.name.trim()]));
+        const before = namesOf(savedText), after = namesOf(ta.value);
+        const removed = [...before].filter(([k]) => !after.has(k)).map(([, n]) => n);
+        const removeMissing =
+          removed.length > 0 &&
+          confirm(`Из постоянного графика убраны: ${removed.join(', ')}.\n\nУдалить их ВЕЗДЕ — из всех недель, оплат и списка учеников?\n\nОК — удалить везде. Отмена — только убрать из постоянного графика.`);
+        r = await api('/template', { method: 'PUT', body: { text: ta.value, apply, remove_missing: removeMissing } });
         msg = r.created.length ? `Сохранено. Новых учеников: ${r.created.length}` : 'График сохранён ✓';
-        if (r.kept?.length) msg += `. Недели, изменённые вручную, не тронуты (${r.kept.length})`;
+        if (r.deleted) msg += `. Удалено везде: ${r.deleted}`;
+        else if (r.kept?.length) msg += `. Недели, изменённые вручную, не тронуты (${r.kept.length})`;
       }
       // Сохранено: сворачиваем текст, остаёмся на странице с обновлённым графиком
       for (const n of r.created ?? []) known.add(n.trim().toLowerCase().replace(/\s+/g, ' ').replace(/ё/g, 'е'));
@@ -2063,7 +2071,8 @@ async function pageSettings() {
 }
 
 // ───────── Цвета: у каждого ученика свой, у каждого дня недели свой ─────────
-const STUDENT_COLORS = ['#ef5b5b', '#f08c00', '#12b886', '#2c7be5', '#7c5cff', '#e64980', '#37b24d', '#fd7e14', '#15aabf', '#be4bdb', '#d9480f', '#4263eb'];
+// Приглушённые цвета — различимые, но не режут глаз
+const STUDENT_COLORS = ['#c97b74', '#c99a5b', '#5f9e85', '#6b8fbf', '#8f7fc0', '#c2789a', '#6aa073', '#c98a5a', '#5aa0ab', '#a67bb5', '#b97a5f', '#7183c4'];
 const colorOf = (name) => STUDENT_COLORS[[...String(name).trim().toLowerCase()].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % STUDENT_COLORS.length];
 const DAY_WORDS = ['понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота', 'воскресенье'];
 
@@ -2097,13 +2106,14 @@ new MutationObserver(() => paint()).observe(document.body, { childList: true, su
 
 // ───────── Тема: светлая (мята) или одна из трёх спокойных тёмных ─────────
 const THEMES = [
-  { id: 'light', name: 'Светлая', bg: '#eefaf6', dots: ['#eefaf6', '#0fa89a', '#e8b400'] },
+  { id: 'light', name: 'Светлая', bg: '#f3f2ee', dots: ['#f3f2ee', '#4f7d78', '#b38339'] },
+  { id: 'mint', name: 'Мятная', bg: '#eefaf6', dots: ['#eefaf6', '#0fa89a', '#e8b400'], light: true },
   { id: 'dusk', name: 'Сумерки', bg: '#171b24', dots: ['#171b24', '#7fbfb0', '#8fb3e0'] },
   { id: 'warm', name: 'Тёплая ночь', bg: '#1c1917', dots: ['#1c1917', '#d4b08c', '#a9c79a'] },
   { id: 'lavender', name: 'Лавандовый вечер', bg: '#1a1922', dots: ['#1a1922', '#a99bd9', '#d29fd0'] },
 ];
 const isDark = () => document.documentElement.dataset.theme === 'dark';
-const currentTheme = () => (isDark() ? document.documentElement.dataset.dark || 'dusk' : 'light');
+const currentTheme = () => (isDark() ? document.documentElement.dataset.dark || 'dusk' : document.documentElement.dataset.light || 'light');
 const store = (k, v) => {
   try {
     if (v === undefined) return localStorage.getItem(k);
@@ -2113,10 +2123,14 @@ const store = (k, v) => {
 function applyTheme(id) {
   const t = THEMES.find((x) => x.id === id) ?? THEMES[0];
   const root = document.documentElement;
-  if (t.id === 'light') {
+  if (t.id === 'light' || t.light) {
     delete root.dataset.theme;
     delete root.dataset.dark;
+    if (t.light) root.dataset.light = t.id;
+    else delete root.dataset.light;
+    store('lightTheme', t.id); // какую светлую включать кнопкой ☀️
   } else {
+    delete root.dataset.light;
     root.dataset.theme = 'dark';
     root.dataset.dark = t.id;
     store('darkTheme', t.id); // какую тёмную включать кнопкой 🌙
@@ -2124,10 +2138,10 @@ function applyTheme(id) {
   store('theme', t.id);
   document.querySelector('meta[name=theme-color]')?.setAttribute('content', t.bg);
   const b = $('#theme-toggle');
-  if (b) b.textContent = t.id === 'light' ? '🌙' : '☀️';
+  if (b) b.textContent = isDark() ? '☀️' : '🌙';
   $$('[data-theme-pick]').forEach((x) => x.classList.toggle('on', x.dataset.themePick === t.id));
 }
-$('#theme-toggle').onclick = () => applyTheme(isDark() ? 'light' : store('darkTheme') || 'dusk');
+$('#theme-toggle').onclick = () => applyTheme(isDark() ? store('lightTheme') || 'light' : store('darkTheme') || 'dusk');
 applyTheme(currentTheme());
 
 // ───────── Старт ─────────
