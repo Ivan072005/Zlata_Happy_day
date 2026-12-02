@@ -6,7 +6,7 @@ import type { Env } from './types';
 import { addWeeks, weekKeyOf } from './time';
 import { ensureWeek } from './schedule';
 
-export type LessonPay = 'paid' | 'package' | 'unpaid' | 'prepaid' | 'future';
+export type LessonPay = 'paid' | 'package' | 'unpaid' | 'prepaid' | 'future' | 'early';
 
 export interface StudentLedger {
   student_id: number;
@@ -76,14 +76,16 @@ export async function ledger(env: Env, opts: { studentIds?: number[] } = {}) {
     return true;
   });
 
-  // «Очистить оплаты» = начать учёт с этого момента: уроки до него не считаются ни долгом, ни оплатой
+  // «Очистить оплаты» = начать учёт с этого момента: уроки до него не долг и пакеты их не тратят,
+  // но если на таком уроке нажали «✓ Оплатил(а)» — это видно
   const from = await env.DB.prepare("SELECT value FROM settings WHERE key = 'pay_from'").first<{ value: string | null }>();
   const payFrom = Number(from?.value ?? 0) || 0;
+  const early = payFrom ? classes.results.filter((c) => c.starts_at < payFrom) : [];
   if (payFrom) classes.results = classes.results.filter((c) => c.starts_at >= payFrom);
   // уроки из заметок — как прошедшие уроки (ключ уникальный, в недели они не попадают)
   for (const x of past.results) classes.results.push({ student_id: x.student_id, starts_at: x.at, price: x.price, status: 'planned', past_id: x.id } as any);
   classes.results.sort((a, b) => a.starts_at - b.starts_at);
-  const classKeys = new Set(classes.results.map((c) => classKey(c.student_id, c.starts_at)));
+  const classKeys = new Set([...classes.results, ...early].map((c) => classKey(c.student_id, c.starts_at)));
   const direct = new Map<string, number>(); // ключ урока → id оплаты
   const packsOf = new Map<number, Pack[]>(); // ученик → пакеты по порядку оплаты
   const lastPrice = new Map<number, number>();
@@ -150,5 +152,9 @@ export async function ledger(env: Env, opts: { studentIds?: number[] } = {}) {
     } else status.set(k, { pay: 'future', payment_id: null });
   }
   for (const s of per.values()) s.price = futurePrice.get(s.student_id) ?? heldPrice.get(s.student_id) ?? s.price;
-  return { status, students: per, charged };
+  for (const c of early) {
+    const k = classKey(c.student_id, c.starts_at);
+    status.set(k, direct.has(k) ? { pay: 'paid', payment_id: direct.get(k)! } : { pay: 'early', payment_id: null });
+  }
+  return { status, students: per, charged, payFrom };
 }

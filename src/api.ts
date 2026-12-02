@@ -651,7 +651,13 @@ route('GET', '/payments-board', async (env) => {
       packages: pays.results.filter((p) => p.student_id === st.id),
     };
   });
-  return json({ students: out });
+  return json({ students: out, pay_from: lg.payFrom || null });
+});
+
+/** Вернуть учёт оплат «с самого начала» (отменить «Очистить»). */
+route('POST', '/pay-from/reset', async (env) => {
+  await env.DB.prepare("DELETE FROM settings WHERE key = 'pay_from'").run();
+  return json({ ok: true });
 });
 
 /** «✓ Оплатил(а)» на уроке: оплата ровно за этот урок (или снять её). */

@@ -1640,7 +1640,7 @@ async function pageSchedule(week) {
   }
 
   // Итог недели: кто оплатил, кто нет (только прошедшие уроки)
-  const held = d.items.filter((it) => (isActive(it) || isChargedCancel(it)) && it.starts_at && it.starts_at <= nowMs);
+  const held = d.items.filter((it) => (isActive(it) || isChargedCancel(it)) && it.starts_at && it.starts_at <= nowMs && it.pay !== 'early');
   const paid = held.filter((it) => it.pay === 'paid' || it.pay === 'package');
   const unpaid = held.filter((it) => it.pay === 'unpaid');
   const byName = new Map();
@@ -1933,7 +1933,7 @@ async function pagePayments() {
     }
   };
   setFab('Оплата', () => openPaymentSheet(null));
-  const { students } = await api('/payments-board');
+  const { students, pay_from } = await api('/payments-board');
   const total = students.reduce((a, s) => a + s.debt_sum, 0);
   const debtors = students.filter((s) => s.debt_count).length;
   // Карточки «как в заметках»: у кого есть пакет или долг
@@ -1945,6 +1945,8 @@ async function pagePayments() {
     <div class="card pay-top ${total ? 'has-debt' : ''}">
       ${total ? `<b class="red-text">Не оплачено ${money(total)}</b><span class="small muted">${debtors} ${debtors === 1 ? 'ученик' : debtors < 5 ? 'ученика' : 'учеников'}</span>` : '<b class="green-text">🎉 Долгов нет</b>'}
     </div>
+    ${pay_from ? `<div class="card small" style="margin-top:10px">Учёт долгов — с ${new Date(pay_from).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} (нажимали «Очистить»). Уроки раньше не считаются долгом.
+      <button class="link-btn" id="pay-from-reset">Считать все уроки, как раньше</button></div>` : ''}
     <div class="two-btns" style="margin-top:10px">
       <a class="btn ghost" href="#/report">🖨 Отчёт / PDF</a>
       <a class="btn ghost" href="#/import-notes">📒 Из заметок</a>
@@ -1953,6 +1955,12 @@ async function pagePayments() {
     <p class="small muted" style="text-align:center;margin-top:18px">● закрашено — урок прошёл (дата) · ○ — оплачен, ещё впереди<br>
       <span class="red-text">красный</span> — урок прошёл, а оплаты нет (долг)</p>`;
 
+  $('#pay-from-reset')?.addEventListener('click', async () => {
+    if (!confirm('Снова считать все прошедшие уроки? Неоплаченные уроки до «Очистить» опять станут долгом.')) return;
+    await api('/pay-from/reset', { method: 'POST' });
+    toast('Учёт — со всех уроков');
+    render();
+  });
   $('#view').onclick = (e) => {
     const r = e.target.closest('[data-sid]');
     if (r) openStudentPay(students.find((s) => s.id === Number(r.dataset.sid)));
