@@ -1685,8 +1685,8 @@ async function pageSchedule(week) {
         const cls = !active ? (gone.some((x) => x.pay === 'unpaid') ? 'cancelled-row unpaid' : 'cancelled-row') : active.pay === 'unpaid' ? 'unpaid' : '';
         return `<div class="row sched ${cls}" data-line="${main.line}">
         <div class="sched-time"><b>${start}</b><span>${main.end}</span></div>
-        <div class="row-main"><div class="row-title">${names}</div><div class="row-sub">${active ? `${money(active.price)}${active.note ? ` · 📝 ${esc(active.note)}` : ''}` : `<span class="cancel-tag">✗ отменил(а)</span> ${isChargedCancel(main) ? money(main.price) : ''}`}${clash ? ' · <span class="amber-text">⚠ два урока в одно время</span>' : ''}</div></div>
-        <div class="row-end">${active ? PAY_CHIP[active.pay] ?? '' : '<span class="add-chip">＋ урок</span>'}</div></div>`;
+        <div class="row-main"><div class="row-title">${names}</div><div class="row-sub">${active ? `${money(active.price)}${active.note ? ` · 📝 ${esc(active.note)}` : ''}` : `отменил(а) · ${isChargedCancel(main) ? money(main.price) : 'свободно'}`}${clash ? ' · <span class="amber-text">⚠ два урока в одно время</span>' : ''}</div></div>
+        <div class="row-end">${active ? PAY_CHIP[active.pay] ?? '' : '<span class="add-chip">+ урок</span>'}</div></div>`;
       };
       if (!actives.length) return row(null, gone);
       return actives.map((a, i) => row(a, i === 0 ? gone : [])).join('');
