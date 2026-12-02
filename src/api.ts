@@ -589,6 +589,44 @@ route('POST', '/week/reset', async (env, _req, _p, body) => {
 
 // ───────── Оплаты ─────────
 
+/** Отчёт за период (для печати / PDF): уроки по дням, статусы оплаты, поступления денег. */
+route('GET', '/report', async (env, req) => {
+  const url = new URL(req.url);
+  const iso = /^\d{4}-\d{2}-\d{2}$/;
+  const fromS = url.searchParams.get('from') ?? '', toS = url.searchParams.get('to') ?? '';
+  if (!iso.test(fromS) || !iso.test(toS) || fromS > toS) throw new HttpError(400, 'Неверный период');
+  const sid = Number(url.searchParams.get('student')) || 0;
+  const [fy, fm, fd] = fromS.split('-').map(Number);
+  const [ty, tm, td] = toS.split('-').map(Number);
+  const from = kyivToMs(fy, fm, fd), to = kyivToMs(ty, tm, td + 1);
+  // недели периода должны быть созданы (не дальше месяца вперёд)
+  for (let w = weekKeyOf(from), n = 0; w <= weekKeyOf(Math.min(to - 1, Date.now() + 35 * 864e5)) && n < 60; w = addWeeks(w, 1), n++) await ensureWeek(env, w);
+  const f = sid ? ' AND c.student_id = ?' : '';
+  const { results: classes } = await env.DB.prepare(
+    `SELECT c.student_id, c.starts_at, c.ends_at, c.price, c.status, s.name FROM classes c JOIN students s ON s.id = c.student_id
+     WHERE c.starts_at >= ? AND c.starts_at < ?${f} ORDER BY c.starts_at, s.name`,
+  )
+    .bind(...(sid ? [from, to, sid] : [from, to]))
+    .all<{ student_id: number; starts_at: number; ends_at: number; price: number; status: string; name: string }>();
+  const { results: pays } = await env.DB.prepare(
+    `SELECT p.id, p.student_id, p.amount, p.lessons, p.class_key, p.note, p.paid_at, s.name FROM payments p JOIN students s ON s.id = p.student_id
+     WHERE p.paid_at >= ? AND p.paid_at < ?${sid ? ' AND p.student_id = ?' : ''} ORDER BY p.paid_at, p.id`,
+  )
+    .bind(...(sid ? [from, to, sid] : [from, to]))
+    .all<{ id: number; student_id: number; amount: number; lessons: number | null; class_key: string | null; note: string | null; paid_at: number; name: string }>();
+  const lg = await ledger(env, sid ? { studentIds: [sid] } : {});
+  const lessons = classes.map((c) => {
+    const k = classKey(c.student_id, c.starts_at);
+    return { ...c, pay: lg.status.get(k)?.pay ?? null, charge: lg.charged.has(k) };
+  });
+  const ids = [...new Set([...lessons.map((l) => l.student_id), ...pays.map((p) => p.student_id)])];
+  const totals = ids.map((id) => {
+    const x = lg.students.get(id);
+    return { student_id: id, debt_count: x?.debt_count ?? 0, debt_sum: x?.debt_sum ?? 0, prepaid: x?.prepaid ?? 0 };
+  });
+  return json({ from: fromS, to: toS, lessons, payments: pays, totals, now: Date.now() });
+});
+
 /** Оплаты: кто сколько не оплатил (с датами) и у кого уроки наперёд. */
 route('GET', '/payments-board', async (env) => {
   const [studs, pays, lg] = await Promise.all([

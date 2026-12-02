@@ -602,3 +602,40 @@ s.struck, .struck { text-decoration: line-through; text-decoration-thickness: 2p
 .row.sched.cancelled-row { background: color-mix(in srgb, var(--surface-2) 70%, var(--surface)); }
 .row.sched.cancelled-row .row-title s { text-decoration-thickness: 2px; }
 .add-chip { font-size: 13px; color: var(--muted); white-space: nowrap; }
+
+/* Отчёт и печать */
+.two-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { border: 1px solid var(--line-strong); background: var(--surface); color: var(--text); border-radius: 999px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+.chip.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.report { margin-top: 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 16px; overflow-x: auto; }
+.report h2 { font-size: 18px; margin: 0 0 10px; }
+.report section { margin-top: 18px; }
+.report h3 { font-size: 14px; margin: 14px 0 6px; }
+.report table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.report th, .report td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.report th { font-size: 11px; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+.report .num { text-align: right; white-space: nowrap; }
+.report .ok { color: var(--green); }
+.report .bad { color: var(--red); }
+.report .muted { color: var(--muted); }
+.report tr.cx td:nth-child(2) { text-decoration: line-through; color: var(--muted); }
+.report td.st { white-space: nowrap; font-weight: 600; }
+.r-sum { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+.r-sum div { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+.r-sum b { display: block; font-size: 18px; }
+.r-sum span { font-size: 12px; color: var(--muted); }
+.r-foot { margin-top: 16px; }
+.report[data-hide~="days"] [data-part="days"], .report[data-hide~="students"] [data-part="students"], .report[data-hide~="money"] [data-part="money"] { display: none; }
+@media print {
+  @page { margin: 12mm; }
+  :root { --text: #000; --muted: #555; --line: #bbb; --green: #1b6b35; --red: #b00020; --surface: #fff; }
+  body { background: #fff !important; color: #000; }
+  .appbar, .tabbar, .fab, .no-print, .toast, #fab { display: none !important; }
+  .view { padding: 0 !important; margin: 0 !important; max-width: none !important; }
+  .report { border: 0; padding: 0; margin: 0; overflow: visible; }
+  .report table { font-size: 11px; }
+  .report h3 { break-after: avoid; }
+  .report tr { break-inside: avoid; }
+}

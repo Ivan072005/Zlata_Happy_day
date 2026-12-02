@@ -215,6 +215,7 @@ const routes = [
   [/^#\/topics$/, pageTopics, 'settings'],
   [/^#\/payments$/, pagePayments, 'payments'],
   [/^#\/import-notes$/, pageImportNotes, 'payments'],
+  [/^#\/report$/, pageReport, 'payments'],
   [/^#\/settings$/, pageSettings, 'settings'],
 ];
 
@@ -1944,7 +1945,10 @@ async function pagePayments() {
     <div class="card pay-top ${total ? 'has-debt' : ''}">
       ${total ? `<b class="red-text">Не оплачено ${money(total)}</b><span class="small muted">${debtors} ${debtors === 1 ? 'ученик' : debtors < 5 ? 'ученика' : 'учеников'}</span>` : '<b class="green-text">🎉 Долгов нет</b>'}
     </div>
-    <a class="btn ghost block" href="#/import-notes" style="margin-top:10px">📒 Перенести оплаты из заметок</a>
+    <div class="two-btns" style="margin-top:10px">
+      <a class="btn ghost" href="#/report">🖨 Отчёт / PDF</a>
+      <a class="btn ghost" href="#/import-notes">📒 Из заметок</a>
+    </div>
     ${shown.length ? shown.map(packCard).join('') : '<div class="card empty"><div class="emoji">💳</div>Пока нет оплат.<br>«＋ Оплата» внизу — записать, сколько уроков оплачено.</div>'}
     <p class="small muted" style="text-align:center;margin-top:18px">● закрашено — урок прошёл (дата) · ○ — оплачен, ещё впереди<br>
       <span class="red-text">красный</span> — урок прошёл, а оплаты нет (долг)</p>`;
@@ -1985,6 +1989,154 @@ function packCard(s) {
   }
   return `<div class="card pack-card" data-sid="${s.id}">
     <div class="pk-head"><b>${esc(s.name)}</b>${right}</div>${body}</div>`;
+}
+
+// ───────── Отчёт для печати / PDF ─────────
+const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const kyiv = (t, o) => new Date(t).toLocaleString('ru-RU', { timeZone: 'Europe/Kyiv', ...o });
+
+async function pageReport() {
+  setHeader({ title: 'Отчёт', back: '#/payments' });
+  const { students } = await api('/students');
+  const list = students.filter((s) => !s.archived).sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  const now = new Date();
+  const mon = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
+  const add = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+  const presets = {
+    week: [mon, add(mon, 6)],
+    prevweek: [add(mon, -7), add(mon, -1)],
+    month: [new Date(now.getFullYear(), now.getMonth(), 1), new Date(now.getFullYear(), now.getMonth() + 1, 0)],
+    prevmonth: [new Date(now.getFullYear(), now.getMonth() - 1, 1), new Date(now.getFullYear(), now.getMonth(), 0)],
+  };
+  $('#view').innerHTML = `
+    <div class="card no-print">
+      <div class="chips" id="presets">
+        <button class="chip on" data-p="week">Эта неделя</button><button class="chip" data-p="prevweek">Прошлая неделя</button>
+        <button class="chip" data-p="month">Этот месяц</button><button class="chip" data-p="prevmonth">Прошлый месяц</button>
+      </div>
+      <div class="two-col mt">
+        <label class="field"><span>С</span><input class="input" type="date" id="r-from"></label>
+        <label class="field"><span>По</span><input class="input" type="date" id="r-to"></label>
+      </div>
+      <label class="field"><span>Ученик</span><select class="input" id="r-st"><option value="">Все ученики</option>
+        ${list.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
+      <div class="chips" id="r-parts">
+        <label class="chip on"><input type="checkbox" value="days" checked hidden>Уроки по дням</label>
+        <label class="chip on"><input type="checkbox" value="students" checked hidden>По ученикам</label>
+        <label class="chip on"><input type="checkbox" value="money" checked hidden>Поступления</label>
+      </div>
+      <button class="btn block big mt" id="r-print">🖨 Печать / сохранить PDF</button>
+      <p class="small muted" style="margin:8px 0 0">В окне печати выбери «Сохранить как PDF», чтобы получить файл.</p>
+    </div>
+    <div id="report" class="report"></div>`;
+  const setPeriod = ([a, b]) => {
+    $('#r-from').value = isoDay(a);
+    $('#r-to').value = isoDay(b);
+  };
+  setPeriod(presets.week);
+  const load = async () => {
+    const from = $('#r-from').value, to = $('#r-to').value;
+    if (!from || !to) return;
+    const st = $('#r-st').value;
+    $('#report').innerHTML = '<div class="empty">Загружаю…</div>';
+    const r = await api(`/report?from=${from}&to=${to}${st ? `&student=${st}` : ''}`);
+    renderReport(r, st ? list.find((s) => String(s.id) === st)?.name : null);
+  };
+  $('#presets').onclick = (e) => {
+    const b = e.target.closest('[data-p]');
+    if (!b) return;
+    $$('#presets .chip').forEach((x) => x.classList.toggle('on', x === b));
+    setPeriod(presets[b.dataset.p]);
+    load();
+  };
+  $('#r-from').onchange = $('#r-to').onchange = () => {
+    $$('#presets .chip').forEach((x) => x.classList.remove('on'));
+    load();
+  };
+  $('#r-st').onchange = load;
+  $('#r-parts').onchange = (e) => {
+    e.target.closest('.chip').classList.toggle('on', e.target.checked);
+    $('#report').dataset.hide = $$('#r-parts input').filter((i) => !i.checked).map((i) => i.value).join(' ');
+  };
+  $('#r-print').onclick = () => window.print();
+  load();
+}
+
+function renderReport(r, studentName) {
+  const now = r.now;
+  const statusOf = (l) => {
+    if (l.status === 'cancelled') return l.pay === 'paid' || l.pay === 'package' ? ['отменён, оплачен', 'ok'] : l.charge ? ['отменён, не оплачен', 'bad'] : ['отменён', 'muted'];
+    if (l.starts_at > now) return l.pay === 'paid' || l.pay === 'prepaid' ? ['впереди, оплачен', 'ok'] : ['впереди', 'muted'];
+    return l.pay === 'paid' ? ['✓ оплачен', 'ok'] : l.pay === 'package' ? ['✓ оплачен (пакет)', 'ok'] : ['✗ не оплачен', 'bad'];
+  };
+  const counted = (l) => l.status !== 'cancelled' || l.pay === 'paid' || l.pay === 'package' || l.charge;
+  const held = r.lessons.filter((l) => l.starts_at <= now && counted(l));
+  const paid = held.filter((l) => l.pay === 'paid' || l.pay === 'package');
+  const unpaid = held.filter((l) => l.pay === 'unpaid');
+  const cancelled = r.lessons.filter((l) => l.status === 'cancelled');
+  const ahead = r.lessons.filter((l) => l.starts_at > now && l.status !== 'cancelled');
+  const sum = (a) => a.reduce((x, l) => x + l.price, 0);
+  const received = r.payments.reduce((x, p) => x + p.amount, 0);
+  const d1 = r.from.split('-').reverse().join('.'), d2 = r.to.split('-').reverse().join('.');
+  const t = (ms) => kyiv(ms, { hour: '2-digit', minute: '2-digit' });
+  const dd = (ms) => kyiv(ms, { day: '2-digit', month: '2-digit' });
+
+  // по дням
+  const byDay = new Map();
+  for (const l of r.lessons) {
+    const k0 = kyiv(l.starts_at, { weekday: 'long', day: 'numeric', month: 'long' });
+    const k = k0[0].toUpperCase() + k0.slice(1);
+    if (!byDay.has(k)) byDay.set(k, []);
+    byDay.get(k).push(l);
+  }
+  const days = [...byDay]
+    .map(([k, ls]) => `<h3>${k}</h3><table><thead><tr><th>Время</th><th>Ученик</th><th class="num">Цена</th><th>Оплата</th></tr></thead><tbody>
+      ${ls.map((l) => { const [s, c] = statusOf(l); return `<tr class="${l.status === 'cancelled' ? 'cx' : ''}"><td>${t(l.starts_at)}</td><td>${esc(l.name)}</td><td class="num">${money(l.price)}</td><td class="st ${c}">${s}</td></tr>`; }).join('')}
+      </tbody></table>`)
+    .join('');
+
+  // по ученикам
+  const per = new Map();
+  for (const l of r.lessons) {
+    if (!per.has(l.student_id)) per.set(l.student_id, { name: l.name, held: [], paid: [], unpaid: [], cancel: [] });
+    const x = per.get(l.student_id);
+    if (l.status === 'cancelled' && !counted(l)) x.cancel.push(l);
+    else if (l.starts_at <= now) {
+      x.held.push(l);
+      (l.pay === 'unpaid' ? x.unpaid : x.paid).push(l);
+    }
+  }
+  const tot = new Map(r.totals.map((x) => [x.student_id, x]));
+  const studs = [...per].filter(([id, x]) => x.held.length || tot.get(id)?.debt_count || tot.get(id)?.prepaid).sort((a, b) => a[1].name.localeCompare(b[1].name, 'ru'))
+    .map(([id, x]) => { const g = tot.get(id) ?? {}; return `<tr><td>${esc(x.name)}</td><td class="num">${x.held.length}</td>
+      <td>${x.held.map((l) => dd(l.starts_at)).join(', ') || '—'}</td>
+      <td class="num">${x.paid.length ? money(sum(x.paid)) : '—'}</td>
+      <td class="bad">${x.unpaid.length ? `${x.unpaid.length} · ${money(sum(x.unpaid))}<br><span class="small">${x.unpaid.map((l) => dd(l.starts_at)).join(', ')}</span>` : '—'}</td>
+      <td class="num">${g.debt_count ? `<b class="bad">${money(g.debt_sum)}</b>` : '—'}</td>
+      <td class="num">${g.prepaid || '—'}</td></tr>`; })
+    .join('');
+
+  const money_ = r.payments
+    .map((p) => `<tr><td>${dd(p.paid_at)}</td><td>${esc(p.name)}</td><td class="num">${money(p.amount)}</td>
+      <td>${p.class_key ? `урок ${dd(Number(p.class_key.split('|')[1]))}` : p.lessons ? `${lessonsWord(p.lessons)}${p.note ? ` (${esc(p.note)})` : ''}` : esc(p.note ?? '')}</td></tr>`)
+    .join('');
+
+  $('#report').innerHTML = `
+    <div class="r-head">
+      <h2>${studentName ? `${esc(studentName)} · ` : ''}отчёт за ${d1} – ${d2}</h2>
+      <div class="r-sum">
+        <div><b>${held.length}</b><span>уроков прошло · ${money(sum(held))}</span></div>
+        <div class="ok"><b>${paid.length}</b><span>оплачено · ${money(sum(paid))}</span></div>
+        <div class="bad"><b>${unpaid.length}</b><span>не оплачено · ${money(sum(unpaid))}</span></div>
+        <div><b>${cancelled.length}</b><span>отмен</span></div>
+        ${ahead.length ? `<div><b>${ahead.length}</b><span>впереди · ${money(sum(ahead))}</span></div>` : ''}
+        <div class="ok"><b>${money(received)}</b><span>получено денег</span></div>
+      </div>
+    </div>
+    <section data-part="days"><h2>Уроки по дням</h2>${days || '<p class="muted">Уроков нет</p>'}</section>
+    <section data-part="students"><h2>По ученикам</h2>${studs ? `<table><thead><tr><th>Ученик</th><th class="num">Уроков</th><th>Даты</th><th class="num">Оплачено</th><th>Не оплачено</th><th class="num">Долг всего</th><th class="num">Наперёд</th></tr></thead><tbody>${studs}</tbody></table>` : '<p class="muted">Нет</p>'}</section>
+    <section data-part="money"><h2>Поступления денег</h2>${money_ ? `<table><thead><tr><th>Дата</th><th>Ученик</th><th class="num">Сумма</th><th>За что</th></tr></thead><tbody>${money_}</tbody></table>` : '<p class="muted">За период оплат не вносили</p>'}</section>
+    <p class="small muted r-foot">Сформировано ${kyiv(Date.now(), { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</p>`;
 }
 
 // ───────── Перенос оплат из бумажных заметок ─────────
