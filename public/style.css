@@ -639,3 +639,5 @@ s.struck, .struck { text-decoration: line-through; text-decoration-thickness: 2p
   .report h3 { break-after: avoid; }
   .report tr { break-inside: avoid; }
 }
+
+.pay-chip.gray { background: var(--gray-soft); color: var(--muted); font-weight: 700; }

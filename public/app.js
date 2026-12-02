@@ -1426,6 +1426,7 @@ const PAY_CHIP = {
   unpaid: '<span class="pay-chip bad">не оплачено</span>',
   prepaid: '<span class="pay-chip soft">оплачено наперёд</span>',
   future: '',
+  early: '<span class="pay-chip gray" title="Урок раньше «Очистить» — не считается долгом">не считается</span>',
 };
 const isActive = (it) => it.kind === 'lesson' && !it.cancelled;
 // Отменённый урок, за который платят: оплачен / должен / без оплаты
