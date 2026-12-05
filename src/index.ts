@@ -4,12 +4,35 @@ import { runCron } from './cron';
 import { tg } from './telegram';
 import type { Env, TgUpdate } from './types';
 
+// Если адрес воркера поменялся (сменили имя на workers.dev или подключили домен),
+// при первом открытии панели по новому адресу бот сам переподключается к нему.
+let syncedOrigin = '';
+async function syncWebhook(env: Env, url: URL): Promise<void> {
+  if (!env.BOT_TOKEN || !env.WEBHOOK_SECRET) return;
+  if (url.protocol !== 'https:' || /^(localhost|127\.|0\.0\.0\.0)/.test(url.hostname)) return;
+  const want = `${url.origin}/webhook`;
+  if (syncedOrigin === want) return;
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'webhook_url'").first<{ value: string }>();
+  if (row?.value === want) { syncedOrigin = want; return; }
+  const info = await tg(env, 'getWebhookInfo', {});
+  if (info.ok && info.result?.url !== want) {
+    const r = await tg(env, 'setWebhook', { url: want, secret_token: env.WEBHOOK_SECRET, allowed_updates: ['message'] });
+    if (!r.ok) return;
+  }
+  await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('webhook_url', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .bind(want).run();
+  syncedOrigin = want;
+}
+
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
 
     // API веб-панели
-    if (url.pathname.startsWith('/api/')) return handleApi(req, env);
+    if (url.pathname.startsWith('/api/')) {
+      ctx.waitUntil(syncWebhook(env, url).catch((e) => console.error('syncWebhook failed', e)));
+      return handleApi(req, env);
+    }
 
     // Сюда Telegram присылает сообщения
     if (req.method === 'POST' && url.pathname === '/webhook') {
@@ -33,6 +56,10 @@ export default {
         allowed_updates: ['message'],
         drop_pending_updates: true,
       });
+      if (webhook.ok) {
+        await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('webhook_url', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+          .bind(`${url.origin}/webhook`).run();
+      }
       const commands = await tg(env, 'setMyCommands', {
         commands: [
           { command: 'lesson', description: 'Что сейчас открыто' },
