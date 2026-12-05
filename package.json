@@ -5,6 +5,8 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
+    "off": "wrangler deploy --var PAUSED:1",
+    "on": "wrangler deploy",
     "db:init": "wrangler d1 execute english-bot --remote --file=schema.sql",
     "typecheck": "tsc --noEmit"
   },

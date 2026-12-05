@@ -28,6 +28,14 @@ export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
 
+    // Пауза: бот молчит, панель не работает, данные и секреты на месте
+    if (env.PAUSED === '1') {
+      if (url.pathname === '/webhook') return new Response('ok');
+      const msg = 'Бот выключен. Включить: npm run on';
+      if (url.pathname.startsWith('/api/')) return Response.json({ error: msg }, { status: 503 });
+      return new Response(msg, { status: 503, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+    }
+
     // API веб-панели
     if (url.pathname.startsWith('/api/')) {
       ctx.waitUntil(syncWebhook(env, url).catch((e) => console.error('syncWebhook failed', e)));
@@ -80,6 +88,7 @@ export default {
   },
 
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (env.PAUSED === '1') return;
     ctx.waitUntil(runCron(env));
   },
 } satisfies ExportedHandler<Env>;

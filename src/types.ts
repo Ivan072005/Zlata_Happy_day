@@ -5,6 +5,8 @@ export interface Env {
   WEBHOOK_SECRET: string;
   ADMIN_PASSWORD: string;
   GEMINI_MODEL: string;
+  // "1" — бот и панель на паузе (npm run off / npm run on)
+  PAUSED?: string;
   // Только для локальных тестов: подмена адресов API
   TG_API_BASE?: string;
   GEMINI_API_BASE?: string;
