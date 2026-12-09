@@ -1924,7 +1924,8 @@ const lessonsWord = (n) => `${n} ${plural(n, 'урок', 'урока', 'урок
 async function pagePayments() {
   setHeader({ title: 'Оплаты', action: `<button class="btn ghost" style="min-height:38px;padding:6px 12px" id="pay-clear">🧹 Очистить</button>` });
   $('#pay-clear').onclick = async () => {
-    if (!confirm('Очистить все оплаты и долги?\n\nУчёт начнётся с этой минуты: прошедшие уроки больше не будут считаться долгом. Расписание и ученики останутся.')) return;
+    const ok = prompt('⚠️ Это УДАЛИТ ВСЕ оплаты: отметки «✓ оплачено», пакеты, перенесённое из заметок.\nВернуть кнопкой нельзя.\n\nУчёт начнётся с этой минуты. Расписание и ученики останутся.\n\nЧтобы подтвердить, напиши: УДАЛИТЬ');
+    if ((ok ?? '').trim().toUpperCase() !== 'УДАЛИТЬ') { if (ok !== null) toast('Не удалено'); return; }
     try {
       await api('/wipe-payments', { method: 'POST' });
       toast('Оплаты очищены — учёт с сегодняшнего дня');
