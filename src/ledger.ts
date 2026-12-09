@@ -56,9 +56,9 @@ export async function ledger(env: Env, opts: { studentIds?: number[] } = {}) {
     env.DB.prepare(`SELECT student_id, starts_at, price, status FROM classes WHERE status IN ('planned', 'cancelled')${filter} ORDER BY starts_at, id`)
       .bind(...args)
       .all<{ student_id: number; starts_at: number; price: number; status: string }>(),
-    env.DB.prepare(`SELECT id, student_id, amount, lessons, lesson_price, class_key, paid_at FROM payments WHERE 1 = 1${filter} ORDER BY paid_at, id`)
+    env.DB.prepare(`SELECT id, student_id, amount, lessons, lesson_price, class_key, paid_at, note FROM payments WHERE 1 = 1${filter} ORDER BY paid_at, id`)
       .bind(...args)
-      .all<{ id: number; student_id: number; amount: number; lessons: number | null; lesson_price: number | null; class_key: string | null; paid_at: number }>(),
+      .all<{ id: number; student_id: number; amount: number; lessons: number | null; lesson_price: number | null; class_key: string | null; paid_at: number; note: string | null }>(),
     env.DB.prepare('SELECT class_key FROM cancel_charges').all<{ class_key: string }>(),
   ]);
   const past = await env.DB.prepare(`SELECT id, student_id, at, price FROM past_lessons WHERE 1 = 1${filter} ORDER BY at, id`)
@@ -76,16 +76,23 @@ export async function ledger(env: Env, opts: { studentIds?: number[] } = {}) {
     return true;
   });
 
-  // «Очистить оплаты» = начать учёт с этого момента: уроки до него не долг и пакеты их не тратят,
-  // но если на таком уроке нажали «✓ Оплатил(а)» — это видно
+  // «Очистить оплаты» = начать учёт долгов с этого момента: неоплаченный урок до него не долг.
+  // Но пакет такой урок всё равно тратит (урок был, а пакет оплачен), и «✓ Оплатил(а)» на нём видно.
+  // Ученики, перенесённые «Из заметок» (это всегда после «Очистить»), считаются полностью:
+  // их заметки — правда до переноса, а уроки после последней даты в заметках идут как обычно.
   const from = await env.DB.prepare("SELECT value FROM settings WHERE key = 'pay_from'").first<{ value: string | null }>();
   const payFrom = Number(from?.value ?? 0) || 0;
-  const early = payFrom ? classes.results.filter((c) => c.starts_at < payFrom) : [];
-  if (payFrom) classes.results = classes.results.filter((c) => c.starts_at >= payFrom);
+  const fromNotes = new Set<number>([
+    ...past.results.map((x) => x.student_id),
+    ...pays.results.filter((p) => p.note === 'из заметок').map((p) => p.student_id),
+  ]);
+  const earlyKeys = new Set(
+    payFrom ? classes.results.filter((c) => c.starts_at < payFrom && !fromNotes.has(c.student_id)).map((c) => classKey(c.student_id, c.starts_at)) : [],
+  );
   // уроки из заметок — как прошедшие уроки (ключ уникальный, в недели они не попадают)
   for (const x of past.results) classes.results.push({ student_id: x.student_id, starts_at: x.at, price: x.price, status: 'planned', past_id: x.id } as any);
   classes.results.sort((a, b) => a.starts_at - b.starts_at);
-  const classKeys = new Set([...classes.results, ...early].map((c) => classKey(c.student_id, c.starts_at)));
+  const classKeys = new Set(classes.results.map((c) => classKey(c.student_id, c.starts_at)));
   const direct = new Map<string, number>(); // ключ урока → id оплаты
   const packsOf = new Map<number, Pack[]>(); // ученик → пакеты по порядку оплаты
   const lastPrice = new Map<number, number>();
@@ -124,6 +131,8 @@ export async function ledger(env: Env, opts: { studentIds?: number[] } = {}) {
     if (direct.has(k)) status.set(k, { pay: 'paid', payment_id: direct.get(k)! });
     else if (take(c.student_id, c.starts_at, false)) {
       status.set(k, { pay: 'package', payment_id: null });
+    } else if (earlyKeys.has(k)) {
+      status.set(k, { pay: 'early', payment_id: null });
     } else {
       status.set(k, { pay: 'unpaid', payment_id: null });
       s.debt_count++;
@@ -152,9 +161,5 @@ export async function ledger(env: Env, opts: { studentIds?: number[] } = {}) {
     } else status.set(k, { pay: 'future', payment_id: null });
   }
   for (const s of per.values()) s.price = futurePrice.get(s.student_id) ?? heldPrice.get(s.student_id) ?? s.price;
-  for (const c of early) {
-    const k = classKey(c.student_id, c.starts_at);
-    status.set(k, direct.has(k) ? { pay: 'paid', payment_id: direct.get(k)! } : { pay: 'early', payment_id: null });
-  }
   return { status, students: per, charged, payFrom };
 }
