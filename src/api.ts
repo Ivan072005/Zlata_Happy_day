@@ -651,7 +651,23 @@ route('GET', '/payments-board', async (env) => {
       packages: pays.results.filter((p) => p.student_id === st.id),
     };
   });
-  return json({ students: out, pay_from: lg.payFrom || null });
+  const hid = await env.DB.prepare("SELECT value FROM settings WHERE key = 'hidden_packs'").first<{ value: string }>();
+  let hidden: number[] = [];
+  try { hidden = JSON.parse(hid?.value ?? '[]'); } catch { /* пусто */ }
+  return json({ students: out, pay_from: lg.payFrom || null, hidden_packs: hidden });
+});
+
+/** Убрать закончившийся пакет из «Оплат» (оплата остаётся, уроки — оплачены). hide = false — вернуть. */
+route('POST', '/packs/hide', async (env, _req, _p, body) => {
+  const id = int(body.payment_id, 1, 1e12);
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'hidden_packs'").first<{ value: string }>();
+  let list: number[] = [];
+  try { list = JSON.parse(row?.value ?? '[]'); } catch { /* пусто */ }
+  list = list.filter((x) => x !== id);
+  if (body.hide !== false) list.push(id);
+  await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('hidden_packs', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .bind(JSON.stringify(list.slice(-500))).run();
+  return json({ ok: true });
 });
 
 /** Вернуть учёт оплат «с самого начала» (отменить «Очистить»). */

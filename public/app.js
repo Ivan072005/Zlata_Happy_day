@@ -1935,12 +1935,19 @@ async function pagePayments() {
     }
   };
   setFab('Оплата', () => openPaymentSheet(null));
-  const { students, pay_from } = await api('/payments-board');
+  const { students, pay_from, hidden_packs = [] } = await api('/payments-board');
+  const hiddenSet = new Set(hidden_packs);
+  // Пакет закончился, долга нет → карточку можно убрать (вернётся сама при новой оплате или долге)
+  const lastPack = (s) => s.packs[s.packs.length - 1];
+  const finished = (s) => !s.debt_count && !s.prepaid && s.packs.length && lastPack(s).held.length >= lastPack(s).lessons;
+  const isHidden = (s) => finished(s) && hiddenSet.has(lastPack(s).id);
+  const showHidden = sessionStorage.getItem('showHiddenPacks') === '1';
   const total = students.reduce((a, s) => a + s.debt_sum, 0);
   const debtors = students.filter((s) => s.debt_count).length;
   // Карточки «как в заметках»: у кого есть пакет или долг
   const shown = students
     .filter((s) => s.packs.length || s.debt_count)
+    .filter((s) => showHidden || !isHidden(s))
     .sort((a, b) => b.debt_sum - a.debt_sum || a.prepaid - b.prepaid || a.name.localeCompare(b.name, 'ru'));
 
   $('#view').innerHTML = `
@@ -1953,9 +1960,17 @@ async function pagePayments() {
       <a class="btn ghost" href="#/report">🖨 Отчёт / PDF</a>
       <a class="btn ghost" href="#/import-notes">📒 Из заметок</a>
     </div>
-    ${shown.length ? shown.map(packCard).join('') : '<div class="card empty"><div class="emoji">💳</div>Пока нет оплат.<br>«＋ Оплата» внизу — записать, сколько уроков оплачено.</div>'}
+    ${shown.length ? shown.map((s) => packCard(s, { canHide: finished(s), hidden: isHidden(s) })).join('') : '<div class="card empty"><div class="emoji">💳</div>Пока нет оплат.<br>«＋ Оплата» внизу — записать, сколько уроков оплачено.</div>'}
     <p class="small muted" style="text-align:center;margin-top:18px">● закрашено — урок прошёл (дата) · ○ — оплачен, ещё впереди<br>
-      <span class="red-text">красный</span> — урок прошёл, а оплаты нет (долг)</p>`;
+      <span class="red-text">красный</span> — урок прошёл, а оплаты нет (долг)</p>
+    ${(() => {
+      const n = students.filter(isHidden).length;
+      return n ? `<p style="text-align:center"><button class="link-btn" id="toggle-hidden">${showHidden ? 'Спрятать убранные' : `Показать убранные (${n})`}</button></p>` : '';
+    })()}`;
+  $('#toggle-hidden')?.addEventListener('click', () => {
+    try { sessionStorage.setItem('showHiddenPacks', showHidden ? '0' : '1'); } catch { /* ничего */ }
+    render();
+  });
 
   $('#pay-from-reset')?.addEventListener('click', async () => {
     if (!confirm('Снова считать все прошедшие уроки? Неоплаченные уроки до «Очистить» опять станут долгом.')) return;
@@ -1963,14 +1978,28 @@ async function pagePayments() {
     toast('Учёт — со всех уроков');
     render();
   });
-  $('#view').onclick = (e) => {
+  $('#view').onclick = async (e) => {
+    const hb = e.target.closest('[data-hide-pack]');
+    if (hb) {
+      e.stopPropagation();
+      const hide = hb.dataset.hide === '1';
+      if (hide && !confirm('Убрать карточку из «Оплат»?\n\nОплата и отметки уроков останутся. Карточка вернётся сама, когда будет новая оплата или долг.')) return;
+      try {
+        await api('/packs/hide', { method: 'POST', body: { payment_id: Number(hb.dataset.hidePack), hide } });
+        toast(hide ? 'Убрано' : 'Вернул');
+        render();
+      } catch (err) {
+        if (!(err instanceof AuthError)) toast(err.message);
+      }
+      return;
+    }
     const r = e.target.closest('[data-sid]');
     if (r) openStudentPay(students.find((s) => s.id === Number(r.dataset.sid)));
   };
 }
 
 /** Карточка ученика в «Оплатах»: оплачено N уроков → кружки; прошедшие закрашены с датой; дальше без оплаты — долг. */
-function packCard(s) {
+function packCard(s, { canHide = false, hidden = false } = {}) {
   const active = s.packs.filter((p) => p.held.length < p.lessons);
   const packs = active.length ? active : s.packs.slice(-1);
   const left = s.prepaid;
@@ -1997,8 +2026,12 @@ function packCard(s) {
       .map((t, i) => `<span class="pdot debt"><i>!</i>${from + i + 1} · ${shortDate(t)}${cancels.has(t) ? ' отм.' : ''}</span>`)
       .join('')}</div>`;
   }
-  return `<div class="card pack-card" data-sid="${s.id}">
-    <div class="pk-head"><b>${esc(s.name)}</b>${right}</div>${body}</div>`;
+  const last = s.packs[s.packs.length - 1];
+  const hideBtn = canHide && last
+    ? `<button class="link-btn no-print" style="margin-top:8px" data-hide-pack="${last.id}" data-hide="${hidden ? '0' : '1'}">${hidden ? '↩ Вернуть в список' : '✕ Убрать — закончено'}</button>`
+    : '';
+  return `<div class="card pack-card${hidden ? ' muted' : ''}" data-sid="${s.id}">
+    <div class="pk-head"><b>${esc(s.name)}</b>${right}</div>${body}${hideBtn}</div>`;
 }
 
 // ───────── Отчёт для печати / PDF ─────────
