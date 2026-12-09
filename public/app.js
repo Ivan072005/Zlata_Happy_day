@@ -2205,6 +2205,9 @@ async function pageImportNotes() {
 Долг:
 1 - 17.11</pre>
       ✓ — прошедший оплаченный урок, ◦ — оплачен, ещё впереди, даты без ✓ после «Долг» — долг.</div>
+    <div class="card small" style="margin-top:10px">Если уже переносили и получилось криво — сначала убери старое, потом вставь заметки заново.
+      Отметки «✓ оплачено» на уроках и обычные оплаты не трогаются.
+      <button class="btn ghost block mt" id="undo-all">↺ Убрать всё перенесённое из заметок</button></div>
     <textarea class="input tpl" id="notes" spellcheck="false" style="min-height:220px" placeholder="Вставь сюда"></textarea>
     <button class="btn block big mt" id="parse">Разобрать</button>
     <div id="pv"></div>`;
@@ -2213,6 +2216,15 @@ async function pageImportNotes() {
     const b = baseName(name);
     const exact = list.find((s) => s.name === name) ?? list.find((s) => baseName(s.name) === b && list.filter((x) => baseName(x.name) === b).length === 1);
     return exact?.id ?? '';
+  };
+  $('#undo-all').onclick = async () => {
+    if (!confirm('Убрать всё, что раньше перенесли из заметок, у всех учеников?\n\nОтметки «✓ оплачено» на уроках и обычные оплаты останутся.')) return;
+    try {
+      await api('/import-notes/undo-all', { method: 'POST', body: {} });
+      toast('Старый перенос убран — вставь заметки заново');
+    } catch (err) {
+      if (!(err instanceof AuthError)) toast(err.message);
+    }
   };
   let parsed = [];
   $('#parse').onclick = () => {

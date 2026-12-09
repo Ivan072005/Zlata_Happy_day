@@ -756,6 +756,15 @@ route('POST', '/import-notes', async (env, _req, _p, body) => {
   return json({ ok: true, items: out });
 });
 
+/** Убрать всё перенесённое из заметок у всех учеников (отметки «✓ оплачено» на уроках остаются). */
+route('POST', '/import-notes/undo-all', async (env) => {
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM past_lessons'),
+    env.DB.prepare("DELETE FROM payments WHERE note = 'из заметок'"),
+  ]);
+  return json({ ok: true });
+});
+
 /** Убрать перенесённое из заметок у ученика. */
 route('POST', '/import-notes/undo', async (env, _req, _p, body) => {
   const sid = int(body.student_id, 1, 1e9);
