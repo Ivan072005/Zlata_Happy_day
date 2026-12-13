@@ -1,63 +1,67 @@
-# Полная передача сайта и бота другому человеку
+# Переезд: новый владелец ставит всё у себя
 
-Новому владельцу ничего ставить не нужно — только браузер и Telegram.
-Иван один раз переносит всё со своего компьютера, потом отключается — у него не остаётся никакого доступа.
-
-Бот, ключ ИИ и пароль больше не задаются командами — всё в панели: **Настройки → Telegram-бот / Ключ ИИ / Пароль панели**.
+Новый владелец делает всё на СВОЁМ компьютере (Windows), Иван подсказывает по демонстрации экрана.
+Бот, ключ ИИ и пароль задаются в панели (Настройки), команд с секретами нет.
 
 ---
 
-## Часть 1. Новый владелец (браузер, ~10 минут)
-1. Зарегистрироваться на **github.com** (Sign up). Отправить Ивану свой логин GitHub.
-2. Зарегистрироваться на **dash.cloudflare.com** (Sign up, тариф Free).
-3. Cloudflare → слева **Manage Account → Members → Invite**: почта Ивана, роль **Administrator** → Invite.
-4. Cloudflare → **Workers & Pages**: справа **Account ID** — скопировать и отправить Ивану.
-   Если попросит придумать имя (subdomain) — любое, например `zlata-english`.
-5. Пришло письмо от GitHub про передачу репозитория — **Accept**.
-
-## Часть 2. Иван (CMD, папка `D:\Zlata_Happy_day`)
-
-### 2.1 Копия базы (пока ещё в старом Cloudflare, ДО принятия приглашения)
+## Шаг 0. Иван (до начала)
+В CMD, папка `D:\Zlata_Happy_day`:
 1. `git pull`
-2. `npm run off` — пауза, чтобы данные не менялись.
+2. `npm run off` — старый сайт на паузу, чтобы данные не менялись.
 3. `npx wrangler d1 export english-bot --remote --output=backup.sql`
-   `backup.sql` — ученики, расписание, оплаты. Никому не отправлять; на GitHub не попадёт.
+4. Передать `backup.sql` новому владельцу **лично** (флешка / личное сообщение). Там ученики и оплаты — никуда не выкладывать.
+5. github.com → репозиторий → **Settings → General → Danger Zone → Transfer ownership** → логин нового владельца.
 
-### 2.2 GitHub — передать репозиторий
-github.com → репозиторий → **Settings → General → Danger Zone → Transfer ownership** → логин нового владельца.
-(После того как владелец нажмёт Accept, репозиторий его. Если ещё нужно что-то залить — пусть добавит Ивана в Settings → Collaborators, потом уберёт.)
+## Шаг 1. Новый владелец: аккаунты (браузер)
+1. **github.com** → Sign up. Сказать Ивану логин. Принять письмо о передаче репозитория (**Accept**).
+2. **dash.cloudflare.com** → Sign up (тариф Free).
 
-### 2.3 Cloudflare — запустить у нового владельца
-1. Принять приглашение из письма Cloudflare.
-2. В `wrangler.toml` под строкой `main = "src/index.ts"` добавить:
-   `account_id = "ACCOUNT_ID_НОВОГО_ВЛАДЕЛЬЦА"`
-3. `npx wrangler d1 create english-bot` → скопировать новый `database_id` → заменить в `wrangler.toml`.
-4. `npx wrangler d1 execute english-bot --remote --file=backup.sql`
-   (schema.sql отдельно НЕ запускать — таблицы уже в копии)
-5. `npm run deploy` → новый адрес `https://english-bot.ИМЯ.workers.dev`
-   Секреты через `wrangler secret put` **не нужны** — всё задаётся в панели.
-6. Если репозиторий ещё доступен: `git commit -am "Move to new owner"` и `git push`.
-7. Отправить новому владельцу адрес сайта.
+## Шаг 2. Установить программы (один раз)
+1. **Node.js**: nodejs.org → кнопка **LTS** → установить, везде «Next».
+2. **Git**: git-scm.com → Download for Windows → установить, везде «Next».
+3. Перезагрузить компьютер (или хотя бы закрыть и открыть CMD).
 
-### 2.4 Убрать старое
-1. Свой (старый) Cloudflare → Workers & Pages → english-bot → Settings → **Delete**.
-2. Через пару дней — старую базу: Storage & Databases → D1 → english-bot → Delete.
-3. Удалить `backup.sql`.
-4. Если старого бота не передаёте — в @BotFather: `/mybots` → бот → **Delete Bot** (или API Token → Revoke).
+## Шаг 3. Скачать проект
+Открыть **CMD** (Пуск → написать `cmd` → Enter) и по одной команде:
+1. `cd /d C:\`
+2. `git clone https://github.com/ЛОГИН/zlata_happy_day.git`
+   (откроется окно входа в GitHub — войти)
+3. `cd zlata_happy_day`
+4. `npm install`
+5. Положить `backup.sql` от Ивана в папку `C:\zlata_happy_day`.
 
-## Часть 3. Новый владелец — первый вход (телефон или компьютер)
-1. Открыть адрес сайта. Панель попросит **придумать пароль** — он и будет паролем.
+## Шаг 4. Cloudflare
+1. `npx wrangler login` → в браузере войти в свой Cloudflare → **Allow**.
+2. `npx wrangler d1 create english-bot` → в ответе будет строка `database_id = "…"`, скопировать.
+3. `notepad wrangler.toml` → найти строку `database_id = "…"` → заменить на новую → сохранить (Ctrl+S), закрыть.
+4. `npx wrangler d1 execute english-bot --remote --file=backup.sql` → на вопрос ответить `y`.
+5. `npm run deploy`
+   Если спросит про **workers.dev subdomain** — придумать имя латиницей (например `zlata-english`).
+   В конце будет адрес сайта: `https://english-bot.ИМЯ.workers.dev`.
+6. Удалить `backup.sql` из папки.
+
+## Шаг 5. Сохранить изменения на свой GitHub
+1. `git config --global user.name "Имя"`
+2. `git config --global user.email "почта@от.гитхаба"`
+3. `git commit -am "My Cloudflare database"`
+4. `git push`
+
+## Шаг 6. Первый вход на сайт
+1. Открыть адрес сайта → придумать **пароль** (от 6 символов).
 2. **Настройки → Telegram-бот → Подключить бота**:
-   - в Telegram открыть **@BotFather** → `/newbot` → придумать имя и ник (кончается на `bot`);
-   - скопировать токен (`1234567890:AAH…`) → вставить → «Подключить».
-3. **Настройки → Ключ ИИ (Gemini)**: aistudio.google.com/apikey → Create API key → вставить → «Сохранить».
+   Telegram → **@BotFather** → `/newbot` → имя → ник (кончается на `bot`) → скопировать токен → вставить → «Подключить».
+3. **Настройки → Ключ ИИ**: aistudio.google.com/apikey → Create API key → вставить → «Сохранить».
 4. **Настройки → Мой Telegram → Подключить** — чтобы бот присылал разборы.
-5. Ученикам — новые ссылки на бота: **Ученики → ученик → ссылка** (старые вели на старого бота).
-6. Добавить сайт на главный экран телефона (Настройки → «Приложение на телефоне»).
-7. Убрать Ивана: Cloudflare → Manage Account → **Members** → Иван → Remove.
-   (В GitHub репозиторий уже ваш; если добавляли Ивана в Collaborators — Remove.)
+5. Ученикам — новые ссылки: **Ученики → ученик → ссылка**.
+6. На телефоне: открыть адрес → «Добавить на главный экран».
 
-## Если нужно
-- **Отвязать бота** от сайта: Настройки → Telegram-бот → «Отвязать бота». Сайт продолжит работать, бот замолчит.
-- **Сменить бота**: Настройки → «Сменить бота» → новый токен.
-- **Сменить пароль**: Настройки → Пароль панели.
+## Шаг 7. Иван — убрать старое (когда у владельца всё работает)
+1. Свой Cloudflare → Workers & Pages → english-bot → Settings → **Delete**.
+2. Через пару дней: Storage & Databases → D1 → english-bot → **Delete**.
+3. Удалить свой `backup.sql`.
+
+---
+
+## Потом: как обновлять (если появится новая версия кода)
+В CMD: `cd /d C:\zlata_happy_day` → `git pull` → `npm run deploy`.
