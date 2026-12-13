@@ -4,6 +4,8 @@ export interface Env {
   GEMINI_API_KEY: string;
   WEBHOOK_SECRET: string;
   ADMIN_PASSWORD: string;
+  // Пароль, заданный в панели («соль$хэш») — важнее ADMIN_PASSWORD
+  ADMIN_PW_HASH?: string;
   GEMINI_MODEL: string;
   // "1" — бот и панель на паузе (npm run off / npm run on)
   PAUSED?: string;

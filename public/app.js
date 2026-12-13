@@ -253,18 +253,20 @@ async function render() {
 }
 
 // ───────── Вход ─────────
-function renderLogin() {
+async function renderLogin() {
   $('#appbar').hidden = true;
   $('#tabbar').hidden = true;
   setFab(null);
+  let first = false;
+  try { first = !!(await api('/status')).needs_password; } catch { /* обычный вход */ }
   $('#view').innerHTML = `<div class="login"><form class="card" id="login-form">
     <img src="/icon.svg" alt="">
     <h2>English Bot</h2>
-    <p>Панель преподавателя</p>
-    <label class="field"><span>Пароль</span>
-      <input class="input" type="password" name="password" autocomplete="current-password" required autofocus></label>
+    <p>${first ? 'Первый вход: придумай пароль для панели. Запомни его — он понадобится на каждом устройстве.' : 'Панель преподавателя'}</p>
+    <label class="field"><span>${first ? 'Новый пароль (от 6 символов)' : 'Пароль'}</span>
+      <input class="input" type="password" name="password" autocomplete="${first ? 'new-password' : 'current-password'}" required autofocus></label>
     <div class="error-text" id="login-error" hidden></div>
-    <button class="btn block big" type="submit">Войти</button>
+    <button class="btn block big" type="submit">${first ? 'Сохранить пароль и войти' : 'Войти'}</button>
   </form></div>`;
   onSubmit($('#login-form'), async ({ password }) => {
     try {
@@ -494,7 +496,7 @@ function openAddStudent() {
       `<p style="margin-top:0">Личные ссылки для каждого ученика. Отправь каждому его ссылку — она одноразовая.</p>
       <div class="list">${students
         .map((s) => `<div class="row" data-link="${esc(s.invite_link ?? '')}"><div class="row-main"><div class="row-title">${esc(s.name)}</div>
-        <div class="row-sub">${esc(s.invite_link ?? 'ссылка будет после /setup')}</div></div><div class="row-end">${icon('copy')}</div></div>`)
+        <div class="row-sub">${esc(s.invite_link ?? 'ссылка будет, когда подключишь бота в Настройках')}</div></div><div class="row-end">${icon('copy')}</div></div>`)
         .join('')}</div>
       <button class="btn block big mt" data-copy-all>${icon('copy')} Копировать всё</button>`,
     );
@@ -2446,11 +2448,39 @@ window.addEventListener('beforeinstallprompt', (e) => {
 
 async function pageSettings() {
   setHeader({ title: 'Настройки' });
-  const s = await getSettings(true);
+  const [s, cn] = await Promise.all([getSettings(true), api('/connections')]);
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
 
   $('#view').innerHTML = `
+    <div class="section-title">Telegram-бот</div>
+    <div class="card">
+      ${
+        cn.bot_connected
+          ? `<p style="margin:0">✅ Подключён: ${cn.bot_username ? `<a href="https://t.me/${esc(cn.bot_username)}" target="_blank" rel="noopener">@${esc(cn.bot_username)}</a>` : 'бот'}</p>
+             <div class="two-btns" style="margin-top:10px">
+               <button class="btn ghost" data-action="bot-change">Сменить бота</button>
+               <button class="btn ghost" data-action="bot-off">Отвязать бота</button></div>`
+          : `<p style="margin:0 0 8px">Бот не подключён. Панель работает и без него: расписание, оплаты, отчёты.</p>
+             <button class="btn block" data-action="bot-change">${icon('telegram')} Подключить бота</button>`
+      }
+    </div>
+
+    <div class="section-title">Ключ ИИ (Gemini)</div>
+    <div class="card">
+      <p style="margin:0 0 8px">${cn.gemini_set ? '✅ Ключ задан — бот разговаривает и делает разборы.' : '⚠️ Ключа нет — бот не сможет отвечать ученикам.'}</p>
+      <p class="small muted" style="margin:0 0 8px">Бесплатный ключ: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> → «Create API key» → скопировать.</p>
+      <form id="f-gemini" class="row-form" style="display:flex;gap:8px">
+        <input class="input" name="key" type="password" autocomplete="off" placeholder="${cn.gemini_set ? 'Вставь новый, чтобы заменить' : 'Вставь ключ'}" style="flex:1">
+        <button class="btn" type="submit">Сохранить</button></form>
+    </div>
+
+    <div class="section-title">Пароль панели</div>
+    <form class="card" id="f-password" style="display:flex;gap:8px">
+      <input class="input" name="password" type="password" autocomplete="new-password" minlength="6" required placeholder="Новый пароль (от 6 символов)" style="flex:1">
+      <button class="btn" type="submit">Сменить</button>
+    </form>
+
     <div class="section-title">Мой Telegram</div>
     <div class="card">
       ${
@@ -2460,7 +2490,6 @@ async function pageSettings() {
           : `<p style="margin:0 0 12px">Подключи свой Telegram, чтобы бот присылал тебе разборы учеников и сообщал, когда кто-то подключился.</p>
              <button class="btn block" data-action="connect">${icon('telegram')} Подключить мой Telegram</button>`
       }
-      ${s.bot_username ? `<p class="small muted" style="margin:12px 0 0">Бот: <a href="https://t.me/${esc(s.bot_username)}" target="_blank" rel="noopener">@${esc(s.bot_username)}</a></p>` : ''}
     </div>
 
     <div class="section-title">Внешний вид</div>
@@ -2534,7 +2563,31 @@ async function pageSettings() {
   v.onclick = async (e) => {
     const a = e.target.closest('[data-action]')?.dataset.action;
     try {
-      if (a === 'connect') {
+      if (a === 'bot-change') {
+        const { el, close } = sheet(
+          cn.bot_connected ? 'Сменить бота' : 'Подключить бота',
+          `<ol style="margin-top:0;padding-left:20px;line-height:1.5">
+            <li>Открой в Telegram <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a>.</li>
+            <li>Новый бот: отправь <b>/newbot</b>, придумай имя и ник (должен кончаться на <i>bot</i>).<br>Уже есть бот: <b>/mybots</b> → бот → <b>API Token</b>.</li>
+            <li>Скопируй токен (вида <code>1234567890:AAH…</code>) и вставь сюда.</li></ol>
+          <form id="f-bot"><input class="input" name="token" autocomplete="off" required placeholder="Токен бота">
+          <button class="btn block mt" type="submit">Подключить</button></form>
+          <p class="small muted">${cn.bot_connected ? 'Старый бот перестанет отвечать. Ученикам нужно будет открыть нового бота по новой ссылке.' : 'Токен хранится только в вашей базе и никому не показывается.'}</p>`,
+        );
+        onSubmit($('#f-bot', el), async ({ token }) => {
+          const r = await api('/bot/connect', { method: 'POST', body: { token } });
+          cache.settings = null;
+          toast(`Бот @${r.bot_username} подключён ✓`);
+          close();
+          render();
+        });
+      } else if (a === 'bot-off') {
+        if (!confirm('Отвязать бота от сайта?\n\nБот перестанет отвечать ученикам и присылать напоминания. Расписание, ученики и оплаты останутся. Подключить можно снова в любой момент.')) return;
+        await api('/bot/disconnect', { method: 'POST' });
+        cache.settings = null;
+        toast('Бот отвязан');
+        render();
+      } else if (a === 'connect') {
         const { link } = await api('/settings/teacher-link', { method: 'POST' });
         const { el } = sheet(
           'Подключить Telegram',
@@ -2584,6 +2637,17 @@ async function pageSettings() {
         }
       }),
   );
+  onSubmit($('#f-gemini'), async ({ key }) => {
+    if (!key.trim()) return toast('Вставь ключ');
+    await api('/gemini-key', { method: 'POST', body: { key } });
+    toast('Ключ сохранён ✓');
+    render();
+  });
+  onSubmit($('#f-password'), async ({ password }) => {
+    await api('/password', { method: 'POST', body: { password } });
+    toast('Пароль изменён ✓ На других устройствах войди заново');
+    $('#f-password').reset();
+  });
   onSubmit($('#f-settings'), async (f) => {
     await api('/settings', {
       method: 'PATCH',

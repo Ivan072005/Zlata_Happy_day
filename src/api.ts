@@ -1,4 +1,6 @@
-import { checkPassword, clearSessionCookie, isAuthed, makeSessionCookie } from './auth';
+import { checkPassword, clearSessionCookie, hashPassword, hasPassword, isAuthed, makeSessionCookie } from './auth';
+import { connectBot, disconnectBot } from './botlink';
+import { setConfig } from './config';
 import * as db from './db';
 import { lessonStatus, notifyLessonOpen, wordsUsed } from './lessons';
 import { allocate, balance, ensureWeek, mergeDuplicateStudents, getTemplate, getWeek, norm, parse, removeFromSchedules, resetWeek, saveTemplate, saveWeek, type ClassRow } from './schedule';
@@ -92,8 +94,18 @@ export async function handleApi(req: Request, env: Env): Promise<Response> {
     }
     const body: any = req.method === 'GET' || req.method === 'DELETE' ? {} : await req.json().catch(() => ({}));
 
+    if (req.method === 'GET' && path === '/status') {
+      return json({ needs_password: !hasPassword(env) });
+    }
     if (req.method === 'POST' && path === '/login') {
-      if (!env.ADMIN_PASSWORD) throw new HttpError(500, 'Пароль не задан: выполни `npx wrangler secret put ADMIN_PASSWORD`');
+      if (!hasPassword(env)) {
+        // Первый вход: введённый пароль становится паролем панели
+        const pw = String(body.password ?? '');
+        if (pw.length < 6) throw new HttpError(400, 'Придумай пароль подлиннее — хотя бы 6 символов');
+        const h = await hashPassword(pw);
+        await setConfig(env, 'admin_pw_hash', h);
+        return json({ ok: true, created: true }, { headers: { 'set-cookie': await makeSessionCookie({ ...env, ADMIN_PW_HASH: h }) } });
+      }
       if (!(await checkPassword(env, String(body.password ?? '')))) {
         await new Promise((r) => setTimeout(r, 1000));
         throw new HttpError(401, 'Неверный пароль');
@@ -392,7 +404,7 @@ route('POST', '/students/:id/invite', async (env, _req, [id]) => {
     .bind(code, s.id)
     .run();
   const link = await inviteLink(env, code);
-  if (!link) throw new HttpError(500, 'Не удалось узнать имя бота. Проверь BOT_TOKEN и открой /setup');
+  if (!link) throw new HttpError(500, 'Бот не подключён. Подключи его в Настройках → «Telegram-бот»');
   return json({ invite_link: link });
 });
 
@@ -985,6 +997,48 @@ route('GET', '/settings', async (env) => {
     teacher,
     bot_username: await botUsername(env),
   });
+});
+
+// ───────── Бот, ключ ИИ, пароль — всё из панели ─────────
+
+route('GET', '/connections', async (env) => {
+  const s = await db.getSettings(env);
+  return json({
+    bot_connected: !!env.BOT_TOKEN,
+    bot_username: env.BOT_TOKEN ? (s.bot_username ?? null) : null,
+    gemini_set: !!env.GEMINI_API_KEY,
+  });
+});
+
+route('POST', '/bot/connect', async (env, req, _p, body) => {
+  const token = str(body.token, 200, true)!.trim();
+  if (!/^\d{5,}:[\w-]{20,}$/.test(token)) throw new HttpError(400, 'Это не похоже на токен бота. Он выглядит так: 1234567890:AAH…');
+  const origin = new URL(req.url).origin;
+  if (env.BOT_TOKEN && env.BOT_TOKEN !== token) await tg(env, 'deleteWebhook', {}); // старый бот больше не пишет сюда
+  const r = await connectBot(env, origin, token, { save: true });
+  if (!r.ok) throw new HttpError(400, r.error);
+  return json({ ok: true, bot_username: r.username });
+});
+
+route('POST', '/bot/disconnect', async (env) => {
+  await disconnectBot(env);
+  return json({ ok: true });
+});
+
+route('POST', '/gemini-key', async (env, _req, _p, body) => {
+  const key = String(body.key ?? '').trim();
+  if (key && key.length < 20) throw new HttpError(400, 'Ключ слишком короткий — скопируй его целиком');
+  await setConfig(env, 'gemini_key', key || null);
+  return json({ ok: true });
+});
+
+route('POST', '/password', async (env, _req, _p, body) => {
+  const pw = String(body.password ?? '');
+  if (pw.length < 6) throw new HttpError(400, 'Пароль — хотя бы 6 символов');
+  const h = await hashPassword(pw);
+  await setConfig(env, 'admin_pw_hash', h);
+  // Старые входы на других устройствах сбрасываются, этому — новый
+  return json({ ok: true }, { headers: { 'set-cookie': await makeSessionCookie({ ...env, ADMIN_PW_HASH: h }) } });
 });
 
 route('PATCH', '/settings', async (env, _req, _p, body) => {

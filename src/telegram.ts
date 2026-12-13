@@ -3,6 +3,7 @@ import type { Env } from './types';
 export type InlineKeyboard = { text: string; callback_data: string }[][];
 
 export async function tg(env: Env, method: string, body: Record<string, unknown>): Promise<any> {
+  if (!env.BOT_TOKEN) return { ok: false, description: 'Бот не подключён' };
   const base = env.TG_API_BASE || 'https://api.telegram.org';
   const res = await fetch(`${base}/bot${env.BOT_TOKEN}/${method}`, {
     method: 'POST',

@@ -1,19 +1,22 @@
 import { handleApi } from './api';
 import { handleUpdate } from './bot';
+import { connectBot } from './botlink';
+import { withConfig } from './config';
 import { runCron } from './cron';
 import { tg } from './telegram';
 import type { Env, TgUpdate } from './types';
 
 // Если адрес воркера поменялся (сменили имя на workers.dev или подключили домен),
 // при первом открытии панели по новому адресу бот сам переподключается к нему.
-let syncedOrigin = '';
+let syncedHook = '';
 async function syncWebhook(env: Env, url: URL): Promise<void> {
   if (!env.BOT_TOKEN || !env.WEBHOOK_SECRET) return;
   if (url.protocol !== 'https:' || /^(localhost|127\.|0\.0\.0\.0)/.test(url.hostname)) return;
   const want = `${url.origin}/webhook`;
-  if (syncedOrigin === want) return;
+  const mark = `${want}|${env.BOT_TOKEN.slice(-6)}`;
+  if (syncedHook === mark) return;
   const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'webhook_url'").first<{ value: string }>();
-  if (row?.value === want) { syncedOrigin = want; return; }
+  if (row?.value === want) { syncedHook = mark; return; }
   const info = await tg(env, 'getWebhookInfo', {});
   if (info.ok && info.result?.url !== want) {
     const r = await tg(env, 'setWebhook', { url: want, secret_token: env.WEBHOOK_SECRET, allowed_updates: ['message'] });
@@ -21,20 +24,25 @@ async function syncWebhook(env: Env, url: URL): Promise<void> {
   }
   await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('webhook_url', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .bind(want).run();
-  syncedOrigin = want;
+  syncedHook = mark;
 }
 
 export default {
-  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  async fetch(req: Request, rawEnv: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
 
     // Пауза: бот молчит, панель не работает, данные и секреты на месте
-    if (env.PAUSED === '1') {
+    if (rawEnv.PAUSED === '1') {
       if (url.pathname === '/webhook') return new Response('ok');
       const msg = 'Бот выключен. Включить: npm run on';
       if (url.pathname.startsWith('/api/')) return Response.json({ error: msg }, { status: 503 });
       return new Response(msg, { status: 503, headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
+
+    const known = url.pathname.startsWith('/api/') || url.pathname === '/webhook' || url.pathname === '/setup';
+    if (!known) return new Response('Not found', { status: 404 });
+    // Ключи из панели (Настройки) поверх секретов Cloudflare
+    const env = await withConfig(rawEnv);
 
     // API веб-панели
     if (url.pathname.startsWith('/api/')) {
@@ -43,52 +51,27 @@ export default {
     }
 
     // Сюда Telegram присылает сообщения
-    if (req.method === 'POST' && url.pathname === '/webhook') {
-      if (req.headers.get('X-Telegram-Bot-Api-Secret-Token') !== env.WEBHOOK_SECRET) {
+    if (url.pathname === '/webhook') {
+      if (req.method !== 'POST' || req.headers.get('X-Telegram-Bot-Api-Secret-Token') !== env.WEBHOOK_SECRET) {
         return new Response('forbidden', { status: 403 });
       }
+      if (!env.BOT_TOKEN) return new Response('ok'); // бот отвязан
       const update = (await req.json()) as TgUpdate;
       // Отвечаем Telegram сразу, а сообщение обрабатываем в фоне
       ctx.waitUntil(handleUpdate(update, env).catch((e) => console.error('handleUpdate failed', e)));
       return new Response('ok');
     }
 
-    // Одноразовая настройка: открыть https://<worker>/setup?key=<WEBHOOK_SECRET>
-    if (url.pathname === '/setup') {
-      if (!env.WEBHOOK_SECRET || url.searchParams.get('key') !== env.WEBHOOK_SECRET) {
-        return new Response('forbidden', { status: 403 });
-      }
-      const webhook = await tg(env, 'setWebhook', {
-        url: `${url.origin}/webhook`,
-        secret_token: env.WEBHOOK_SECRET,
-        allowed_updates: ['message'],
-        drop_pending_updates: true,
-      });
-      if (webhook.ok) {
-        await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('webhook_url', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-          .bind(`${url.origin}/webhook`).run();
-      }
-      const commands = await tg(env, 'setMyCommands', {
-        commands: [
-          { command: 'lesson', description: 'Что сейчас открыто' },
-          { command: 'finish', description: 'Закончить и получить разбор ошибок' },
-          { command: 'help', description: 'Помощь' },
-        ],
-      });
-      const me = await tg(env, 'getMe', {});
-      if (me.ok) {
-        await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('bot_username', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-          .bind(me.result.username)
-          .run();
-      }
-      return Response.json({ webhook, commands, bot: me.result?.username ?? null });
+    // Старый способ настройки: https://<worker>/setup?key=<WEBHOOK_SECRET>. Теперь проще — Настройки в панели.
+    if (!env.WEBHOOK_SECRET || url.searchParams.get('key') !== env.WEBHOOK_SECRET) {
+      return new Response('forbidden', { status: 403 });
     }
-
-    return new Response('Not found', { status: 404 });
+    const r = await connectBot(env, url.origin, env.BOT_TOKEN, { dropPending: true });
+    return Response.json(r);
   },
 
-  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    if (env.PAUSED === '1') return;
-    ctx.waitUntil(runCron(env));
+  async scheduled(_event: ScheduledController, rawEnv: Env, ctx: ExecutionContext): Promise<void> {
+    if (rawEnv.PAUSED === '1') return;
+    ctx.waitUntil(withConfig(rawEnv).then(runCron));
   },
 } satisfies ExportedHandler<Env>;
